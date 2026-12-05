@@ -7,11 +7,13 @@ import com.gpm.project.domain.enumeration.StatutAffaire;
 import com.gpm.project.repository.*;
 import com.gpm.project.security.AuthoritiesConstants; // << ACL
 import com.gpm.project.security.SecurityUtils;
+import com.gpm.project.service.dto.AffaireAclInfoDTO;
 import com.gpm.project.service.dto.AffaireDTO;
 import com.gpm.project.service.mapper.AffaireMapper;
 import com.gpm.project.web.rest.errors.BadRequestAlertException;
 import java.time.ZonedDateTime;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.LinkedHashSet;
 import java.util.Set;
 import java.util.List;
@@ -225,12 +227,17 @@ public class AffaireService {
     }
 
     public List<String> getMatriculesToGrantPermission(String roleCode, Long societeId) {
-        RoleContactSociete role = roleContactSocieteRepository
-            .findByCode(roleCode)
-            .orElseThrow(() -> new RuntimeException("RoleContactSociete " + roleCode + " not found"));
+        if (roleCode == null || roleCode.isBlank() || societeId == null) {
+            return Collections.emptyList();
+        }
+        Optional<RoleContactSociete> roleOpt = roleContactSocieteRepository.findByCode(roleCode);
+        if (roleOpt.isEmpty()) {
+            log.warn("RoleContactSociete {} not found", roleCode);
+            return Collections.emptyList();
+        }
 
         return userAuthSocieteRepository
-            .findAllByRoleContactSocieteIdAndSocieteId(role.getId(), societeId)
+            .findAllByRoleContactSocieteIdAndSocieteId(roleOpt.get().getId(), societeId)
             .stream()
             .map(UserAuthSociete::getContactSocieteId)
             .map(contactSocieteRepository::findById)
@@ -239,6 +246,38 @@ public class AffaireService {
             .map(ContactSociete::getMatricule)
             .filter(matricule -> matricule != null && !matricule.trim().isEmpty())
             .collect(Collectors.toList());
+    }
+
+    /**
+     * Resolves ACL-relevant fields for an {@link Affaire} without imposing caller-side ACL filtering.
+     */
+    @Transactional(readOnly = true)
+    public Optional<AffaireAclInfoDTO> getAffaireAclInfo(Long affaireId) {
+        if (affaireId == null) {
+            return Optional.empty();
+        }
+        return affaireRepository
+            .findById(affaireId)
+            .map(affaire -> {
+                AffaireAclInfoDTO info = new AffaireAclInfoDTO();
+                info.setSocieteId(affaire.getSocieteId());
+                info.setClientId(affaire.getClient() != null ? affaire.getClient().getId() : null);
+                info.setResponsableProjetId(affaire.getResponsableProjetId());
+                info.setResponsableProjetUserLogin(affaire.getResponsableProjetUserLogin());
+                if (affaire.getResponsableProjetId() != null && !affaire.getResponsableProjetId().isBlank()) {
+                    try {
+                        Long contactSocieteId = Long.parseLong(affaire.getResponsableProjetId().trim());
+                        contactSocieteRepository
+                            .findById(contactSocieteId)
+                            .map(ContactSociete::getMatricule)
+                            .filter(m -> m != null && !m.isBlank())
+                            .ifPresent(info::setResponsableProjetMatricule);
+                    } catch (NumberFormatException ignored) {
+                        // responsableProjetId may already hold a non-numeric cross-service key or login
+                    }
+                }
+                return info;
+            });
     }
 
     /**
