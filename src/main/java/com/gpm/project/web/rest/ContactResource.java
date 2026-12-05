@@ -9,8 +9,10 @@ import com.gpm.project.web.rest.errors.BadRequestAlertException;
 import java.net.URI;
 import java.net.URISyntaxException;
 import java.util.List;
+import java.util.Locale;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.stream.Collectors;
 import javax.validation.Valid;
 import javax.validation.constraints.NotNull;
 import org.slf4j.Logger;
@@ -263,5 +265,23 @@ public class ContactResource {
         String newPassword = keycloakAdminService.resetPasswordForUser(contactDTO.getIdentifiantUnique());
 
         return ResponseEntity.ok(new KeycloakUserCreationResultDTO(contactDTO, newPassword));
+    }
+
+    /**
+     * {@code GET  /clients/:clientId/contact-logins} : returns distinct lowercase Keycloak logins (identifiantUnique)
+     * of contacts linked to the given client for ACL grants.
+     */
+    @GetMapping("/clients/{clientId}/contact-logins")
+    public ResponseEntity<List<String>> getClientContactLogins(@PathVariable Long clientId) {
+        log.debug("REST request to get contact logins for Client : {}", clientId);
+        List<String> logins = contactRepository
+            .findByClientId(clientId)
+            .stream()
+            .map(com.gpm.project.domain.Contact::getIdentifiantUnique)
+            .filter(login -> login != null && !login.isBlank())
+            .map(login -> login.trim().toLowerCase(Locale.ROOT))
+            .distinct()
+            .collect(Collectors.toList());
+        return ResponseEntity.ok(logins);
     }
 }

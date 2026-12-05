@@ -214,6 +214,15 @@ public class AffaireResource {
         return ResponseEntity.ok(affaireService.getMatriculesToGrantPermission(roleCode, societeId));
     }
 
+    /**
+     * {@code GET  /affaires/:affaireId/acl-info} : returns societeId, clientId and responsable projet logins for ACL resolution.
+     */
+    @GetMapping("/affaires/{affaireId}/acl-info")
+    public ResponseEntity<com.gpm.project.service.dto.AffaireAclInfoDTO> getAffaireAclInfo(@PathVariable Long affaireId) {
+        log.debug("REST request to get ACL info for Affaire : {}", affaireId);
+        return ResponseUtil.wrapOrNotFound(affaireService.getAffaireAclInfo(affaireId));
+    }
+
     @GetMapping("/affaires/{affaireId}/societe-ids-contacts")
     public ResponseEntity<List<Long>> getSocieteIdsForContacts(@PathVariable Long affaireId) {
         return ResponseEntity.ok(affaireService.findSocieteIdsForContacts(affaireId));
