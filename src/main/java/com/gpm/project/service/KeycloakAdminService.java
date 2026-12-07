@@ -8,6 +8,7 @@ import java.util.List;
 import java.util.Map;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.core.env.Environment;
 import org.springframework.http.HttpEntity;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
@@ -24,22 +25,108 @@ public class KeycloakAdminService {
     private final Logger log = LoggerFactory.getLogger(KeycloakAdminService.class);
 
     private final KeycloakAdminProperties properties;
-    private final RestTemplate restTemplate = new RestTemplate();
+    private final Environment env;
+    private RestTemplate restTemplate = new RestTemplate();
 
-    public KeycloakAdminService(KeycloakAdminProperties properties) {
+    public KeycloakAdminService(KeycloakAdminProperties properties, Environment env) {
         this.properties = properties;
+        this.env = env;
+    }
+
+    void setRestTemplate(RestTemplate restTemplate) {
+        this.restTemplate = restTemplate;
+    }
+
+    private String resolveIssuerUri() {
+        if (env == null) {
+            return null;
+        }
+        String clientIssuer = trimToNull(env.getProperty("spring.security.oauth2.client.provider.oidc.issuer-uri"));
+        if (clientIssuer != null) {
+            return clientIssuer;
+        }
+        return trimToNull(env.getProperty("spring.security.oauth2.resourceserver.jwt.issuer-uri"));
+    }
+
+    private String resolveServerUrl() {
+        String configured = trimToNull(properties.getServerUrl());
+        if (configured != null) {
+            return configured.replaceAll("/+$", "");
+        }
+        String issuerUri = resolveIssuerUri();
+        if (issuerUri != null) {
+            int realmsIdx = issuerUri.indexOf("/realms/");
+            if (realmsIdx > 0) {
+                return issuerUri.substring(0, realmsIdx).replaceAll("/+$", "");
+            }
+        }
+        throw new IllegalStateException("Configuration Keycloak manquante : 'keycloak-admin.server-url' (ou 'issuer-uri') non définie");
+    }
+
+    private String resolveRealm() {
+        String configured = trimToNull(properties.getRealm());
+        if (configured != null) {
+            return configured;
+        }
+        String issuerUri = resolveIssuerUri();
+        if (issuerUri != null) {
+            int realmsIdx = issuerUri.indexOf("/realms/");
+            if (realmsIdx >= 0) {
+                String after = issuerUri.substring(realmsIdx + "/realms/".length()).replaceAll("/+$", "");
+                int slashIdx = after.indexOf('/');
+                String realm = slashIdx >= 0 ? after.substring(0, slashIdx) : after;
+                if (!realm.isBlank()) {
+                    return realm;
+                }
+            }
+        }
+        throw new IllegalStateException("Configuration Keycloak manquante : 'keycloak-admin.realm' (ou 'issuer-uri') non définie");
+    }
+
+    private String resolveClientId() {
+        String configured = trimToNull(properties.getClientId());
+        if (configured != null) {
+            return configured;
+        }
+        String fallback = trimToNull(env != null ? env.getProperty("spring.security.oauth2.client.registration.oidc.client-id") : null);
+        if (fallback != null) {
+            return fallback;
+        }
+        throw new IllegalStateException("Configuration Keycloak manquante : 'keycloak-admin.client-id' non définie");
+    }
+
+    private String resolveClientSecret() {
+        String configured = trimToNull(properties.getClientSecret());
+        if (configured != null) {
+            return configured;
+        }
+        String fallback = trimToNull(
+            env != null ? env.getProperty("spring.security.oauth2.client.registration.oidc.client-secret") : null
+        );
+        if (fallback != null) {
+            return fallback;
+        }
+        throw new IllegalStateException("Configuration Keycloak manquante : 'keycloak-admin.client-secret' non définie");
+    }
+
+    private static String trimToNull(String value) {
+        if (value == null) {
+            return null;
+        }
+        String trimmed = value.trim();
+        return trimmed.isEmpty() ? null : trimmed;
     }
 
     private String getAdminToken() {
-        String tokenUri = properties.getServerUrl() + "/realms/" + properties.getRealm() + "/protocol/openid-connect/token";
+        String tokenUri = resolveServerUrl() + "/realms/" + resolveRealm() + "/protocol/openid-connect/token";
 
         HttpHeaders headers = new HttpHeaders();
         headers.setContentType(MediaType.APPLICATION_FORM_URLENCODED);
 
         MultiValueMap<String, String> body = new LinkedMultiValueMap<>();
         body.add("grant_type", "client_credentials");
-        body.add("client_id", properties.getClientId());
-        body.add("client_secret", properties.getClientSecret());
+        body.add("client_id", resolveClientId());
+        body.add("client_secret", resolveClientSecret());
 
         HttpEntity<MultiValueMap<String, String>> request = new HttpEntity<>(body, headers);
         try {
@@ -99,7 +186,7 @@ public class KeycloakAdminService {
      */
     private String createKeycloakUser(String username, String nomPrenom, String email) {
         String token = getAdminToken();
-        String usersUri = properties.getServerUrl() + "/admin/realms/" + properties.getRealm() + "/users";
+        String usersUri = resolveServerUrl() + "/admin/realms/" + resolveRealm() + "/users";
 
         String[] nameParts = nomPrenom != null ? nomPrenom.trim().split("\\s+", 2) : new String[] { "", "" };
         String firstName = nameParts.length > 0 ? nameParts[0] : "";
@@ -193,7 +280,7 @@ public class KeycloakAdminService {
         }
 
         String resetPasswordUri =
-            properties.getServerUrl() + "/admin/realms/" + properties.getRealm() + "/users/" + userId + "/reset-password";
+            resolveServerUrl() + "/admin/realms/" + resolveRealm() + "/users/" + userId + "/reset-password";
 
         String newPassword = generateRandomPassword();
 
@@ -223,7 +310,7 @@ public class KeycloakAdminService {
      */
     private String findUserIdByUsername(String username, String token) {
         String searchUri =
-            properties.getServerUrl() + "/admin/realms/" + properties.getRealm() + "/users?username=" + username + "&exact=true";
+            resolveServerUrl() + "/admin/realms/" + resolveRealm() + "/users?username=" + username + "&exact=true";
 
         HttpHeaders headers = new HttpHeaders();
         headers.setBearerAuth(token);
