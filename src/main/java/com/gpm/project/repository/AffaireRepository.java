@@ -2,6 +2,7 @@ package com.gpm.project.repository;
 
 import com.gpm.project.domain.Affaire;
 import com.gpm.project.domain.enumeration.StatutAffaire;
+import java.util.Collection;
 import java.util.List;
 import java.util.Optional;
 import org.springframework.data.domain.Page;
@@ -68,6 +69,50 @@ public interface AffaireRepository extends JpaRepository<Affaire, Long> {
         "     or str(affaire.numAffaire) like concat('%', :search, '%'))"
     )
     Page<Affaire> findByStatutAndSearch(@Param("statut") StatutAffaire statut, @Param("search") String search, Pageable pageable);
+
+    @Query(
+        value = "select distinct affaire from Affaire affaire left join fetch affaire.client " +
+        "where affaire.statut = :statut " +
+        "and affaire.id in (" +
+        "  select e.objectId from AclEntry e where e.objectType = 'AFFAIRE' " +
+        "  and e.sidId in :sidIds and (e.canRead = true or e.canWrite = true)" +
+        ") " +
+        "and (:search is null or :search = '' " +
+        "     or lower(affaire.designationAffaire) like lower(concat('%', :search, '%')) " +
+        "     or lower(affaire.identifiantUnique) like lower(concat('%', :search, '%')) " +
+        "     or lower(affaire.client.raisonSociale) like lower(concat('%', :search, '%')) " +
+        "     or str(affaire.numAffaire) like concat('%', :search, '%'))",
+        countQuery = "select count(distinct affaire) from Affaire affaire left join affaire.client clientFilter " +
+        "where affaire.statut = :statut " +
+        "and affaire.id in (" +
+        "  select e.objectId from AclEntry e where e.objectType = 'AFFAIRE' " +
+        "  and e.sidId in :sidIds and (e.canRead = true or e.canWrite = true)" +
+        ") " +
+        "and (:search is null or :search = '' " +
+        "     or lower(affaire.designationAffaire) like lower(concat('%', :search, '%')) " +
+        "     or lower(affaire.identifiantUnique) like lower(concat('%', :search, '%')) " +
+        "     or lower(clientFilter.raisonSociale) like lower(concat('%', :search, '%')) " +
+        "     or str(affaire.numAffaire) like concat('%', :search, '%'))"
+    )
+    Page<Affaire> findByStatutAndSearchAccessible(
+        @Param("statut") StatutAffaire statut,
+        @Param("search") String search,
+        @Param("sidIds") List<Long> sidIds,
+        Pageable pageable
+    );
+
+    @Query("select distinct affaire from Affaire affaire left join fetch affaire.client where affaire.id in :ids")
+    List<Affaire> findByIdInWithClient(@Param("ids") Collection<Long> ids);
+
+    @Query(
+        "select distinct affaire from Affaire affaire left join fetch affaire.client " +
+        "where affaire.id in :ids " +
+        "and affaire.id in (" +
+        "  select e.objectId from AclEntry e where e.objectType = 'AFFAIRE' " +
+        "  and e.sidId in :sidIds and (e.canRead = true or e.canWrite = true)" +
+        ")"
+    )
+    List<Affaire> findByIdInWithClientAccessible(@Param("ids") Collection<Long> ids, @Param("sidIds") List<Long> sidIds);
 
     @Query(
         "select a.id from Affaire a " +

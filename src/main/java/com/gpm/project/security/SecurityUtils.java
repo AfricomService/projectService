@@ -93,6 +93,17 @@ public final class SecurityUtils {
         return hasCurrentUserAnyOfAuthorities(authority);
     }
 
+    /**
+     * Returns distinct sorted authority names held by the current security context.
+     */
+    public static List<String> getCurrentUserAuthorities() {
+        Authentication authentication = SecurityContextHolder.getContext().getAuthentication();
+        if (authentication == null) {
+            return Collections.emptyList();
+        }
+        return getAuthorities(authentication).distinct().sorted().collect(Collectors.toList());
+    }
+
     private static Stream<String> getAuthorities(Authentication authentication) {
         Collection<? extends GrantedAuthority> authorities = authentication instanceof JwtAuthenticationToken
             ? extractAuthorityFromClaims(((JwtAuthenticationToken) authentication).getToken().getClaims())

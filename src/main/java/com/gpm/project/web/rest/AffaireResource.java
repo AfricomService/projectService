@@ -11,6 +11,7 @@ import com.gpm.project.service.RapportTemplateAffaireService;
 import com.gpm.project.service.ReportApiClient;
 import com.gpm.project.service.dto.AffaireDTO;
 import com.gpm.project.service.dto.AffaireRapportTemplatesUpdateDTO;
+import com.gpm.project.service.dto.AffaireWorkOrderDTO;
 import com.gpm.project.service.dto.RemoteRapportTemplateDTO;
 import com.gpm.project.web.rest.errors.BadRequestAlertException;
 import java.net.URI;
@@ -259,6 +260,39 @@ public class AffaireResource {
         Page<AffaireDTO> page = affaireService.findByStatutAndSearch(statut, search, pageable);
         HttpHeaders headers = PaginationUtil.generatePaginationHttpHeaders(ServletUriComponentsBuilder.fromCurrentRequest(), page);
         return ResponseEntity.ok().headers(headers).body(page.getContent());
+    }
+
+    /**
+     * {@code GET  /affaires/work-order-options} : minimalist paginated Affaires for WorkOrder selection (ACL-filtered).
+     */
+    @GetMapping("/affaires/work-order-options")
+    public ResponseEntity<List<AffaireWorkOrderDTO>> getAffairesForWorkOrderOptions(
+        @RequestParam StatutAffaire statut,
+        @RequestParam(required = false, defaultValue = "") String search,
+        @org.springdoc.api.annotations.ParameterObject Pageable pageable
+    ) {
+        log.debug("REST request to get AffaireWorkOrderDTO options by statut : {} and search : {}", statut, search);
+        Page<AffaireWorkOrderDTO> page = affaireService.findWorkOrderOptions(statut, search, pageable);
+        HttpHeaders headers = PaginationUtil.generatePaginationHttpHeaders(ServletUriComponentsBuilder.fromCurrentRequest(), page);
+        return ResponseEntity.ok().headers(headers).body(page.getContent());
+    }
+
+    /**
+     * {@code GET  /affaires/:id/work-order-view} : minimalist single Affaire view for WorkOrder (READ ACL enforced).
+     */
+    @GetMapping("/affaires/{id}/work-order-view")
+    public ResponseEntity<AffaireWorkOrderDTO> getAffaireWorkOrderView(@PathVariable Long id) {
+        log.debug("REST request to get AffaireWorkOrderDTO view for id : {}", id);
+        return ResponseUtil.wrapOrNotFound(affaireService.findWorkOrderView(id));
+    }
+
+    /**
+     * {@code GET  /affaires/work-order-views} : batch minimalist Affaire views for WorkOrder list (ACL-filtered).
+     */
+    @GetMapping("/affaires/work-order-views")
+    public ResponseEntity<List<AffaireWorkOrderDTO>> getAffaireWorkOrderViews(@RequestParam List<Long> ids) {
+        log.debug("REST request to get AffaireWorkOrderDTO views for ids : {}", ids);
+        return ResponseEntity.ok().body(affaireService.findWorkOrderViewsByIds(ids));
     }
 
     /**

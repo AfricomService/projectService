@@ -47,6 +47,15 @@ class AffaireServiceAclInfoTest {
     @Mock
     private ContactSocieteRepository contactSocieteRepository;
 
+    @Mock
+    private SocieteRepository societeRepository;
+
+    @Mock
+    private ClientRepository clientRepository;
+
+    @Mock
+    private ContactRepository contactRepository;
+
     private AffaireService affaireService;
 
     @BeforeEach
@@ -60,7 +69,10 @@ class AffaireServiceAclInfoTest {
             aclUtilService,
             roleContactSocieteRepository,
             userAuthSocieteRepository,
-            contactSocieteRepository
+            contactSocieteRepository,
+            societeRepository,
+            clientRepository,
+            contactRepository
         );
     }
 
