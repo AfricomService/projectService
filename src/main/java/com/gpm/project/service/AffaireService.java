@@ -261,6 +261,15 @@ public class AffaireService {
             .map(affaire -> {
                 AffaireAclInfoDTO info = new AffaireAclInfoDTO();
                 info.setSocieteId(affaire.getSocieteId());
+                info.setSocieteIntermediaireIds(
+                    affaireSocieteAdjRepository
+                        .findByAffaireId(affaireId)
+                        .stream()
+                        .map(AffaireSocieteAdj::getSocieteId)
+                        .filter(sId -> sId != null && !sId.equals(affaire.getSocieteId()))
+                        .distinct()
+                        .collect(Collectors.toList())
+                );
                 info.setClientId(affaire.getClient() != null ? affaire.getClient().getId() : null);
                 info.setResponsableProjetId(affaire.getResponsableProjetId());
                 info.setResponsableProjetUserLogin(affaire.getResponsableProjetUserLogin());
