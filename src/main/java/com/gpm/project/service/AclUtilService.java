@@ -11,6 +11,7 @@ import com.gpm.project.repository.ContactSocieteRepository;
 import com.gpm.project.repository.SocieteRepository;
 import com.gpm.project.security.AuthoritiesConstants;
 import com.gpm.project.security.SecurityUtils;
+import com.gpm.project.service.dto.AclDiagnosticSidsDTO;
 import java.io.Serializable;
 import java.util.*;
 import java.util.stream.Collectors;
@@ -93,6 +94,59 @@ public class AclUtilService {
         }
 
         return new ArrayList<>(sidsById.values());
+    }
+
+    /**
+     * Resolves diagnostic SID details for the currently authenticated user without mutating any state.
+     */
+    @Transactional(readOnly = true)
+    public AclDiagnosticSidsDTO diagnoseCurrentUserSids() {
+        AclDiagnosticSidsDTO dto = new AclDiagnosticSidsDTO();
+        dto.setTokenAuthorities(SecurityUtils.getCurrentUserAuthorities());
+
+        Optional<String> loginOpt = SecurityUtils.getCurrentUserLogin().map(String::trim).filter(s -> !s.isEmpty());
+        if (loginOpt.isEmpty()) {
+            dto.setStatus("UNAUTHENTICATED");
+            dto.setMessage("Aucun utilisateur authentifié.");
+            dto.setWarnings(List.of("Aucun login trouvé dans le contexte de sécurité."));
+            return dto;
+        }
+
+        String rawLogin = loginOpt.get();
+        String normalizedLogin = rawLogin.toLowerCase(Locale.ROOT);
+        dto.setLogin(rawLogin);
+        dto.setPrincipalSid(normalizedLogin);
+
+        List<String> warnings = new ArrayList<>();
+        List<String> societeCodes = resolveSocieteCodesForLogin(rawLogin).stream().sorted().collect(Collectors.toList());
+        dto.setSocieteSids(societeCodes);
+
+        Set<String> existingSocieteSidsInDb = societeCodes.isEmpty()
+            ? Collections.emptySet()
+            : aclSidRepository
+                .findBySidTypeAndSidValueIn(SID_SOCIETE, societeCodes)
+                .stream()
+                .map(AclSid::getSidValue)
+                .collect(Collectors.toSet());
+
+        List<String> effectiveSids = new ArrayList<>();
+        effectiveSids.add(SID_USER + ":" + normalizedLogin);
+        for (String code : societeCodes) {
+            String key = SID_SOCIETE + ":" + code;
+            effectiveSids.add(key);
+            if (!existingSocieteSidsInDb.contains(code)) {
+                warnings.add("SID société '" + key + "' absent de acl_sid (aucune affaire associée).");
+            }
+        }
+        if (societeCodes.isEmpty()) {
+            warnings.add("Aucun ContactSociete rattaché au matricule '" + rawLogin + "'.");
+        }
+
+        dto.setEffectiveSids(effectiveSids);
+        dto.setWarnings(warnings);
+        dto.setStatus(warnings.isEmpty() ? "OK" : "WARNING");
+        dto.setMessage(warnings.isEmpty() ? "SID personnel et sociétés résolus." : "SID personnel résolu avec avertissements.");
+        return dto;
     }
 
     private Set<String> resolveSocieteCodesForLogin(String login) {

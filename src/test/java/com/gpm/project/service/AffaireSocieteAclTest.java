@@ -10,6 +10,7 @@ import com.gpm.project.domain.enumeration.AclPermission;
 import com.gpm.project.domain.enumeration.StatutAffaire;
 import com.gpm.project.repository.*;
 import com.gpm.project.security.AuthoritiesConstants;
+import com.gpm.project.service.dto.AclDiagnosticSidsDTO;
 import com.gpm.project.service.dto.AffaireDTO;
 import com.gpm.project.service.dto.AffaireWorkOrderDTO;
 import com.gpm.project.service.mapper.AffaireMapper;
@@ -333,5 +334,46 @@ class AffaireSocieteAclTest {
         assertThat(dto.getClientCommande()).isEqualTo(99L);
         assertThat(dto.getResponsableProjetId()).isEqualTo("701");
         assertThat(dto.isCanRead()).isTrue();
+    }
+
+    @Test
+    void diagnoseCurrentUserSidsShouldReturnPrincipalSocieteSidsAndAuthorities() {
+        authenticateAs("040002", AuthoritiesConstants.USER, "ROLE_Can_Create_WO");
+
+        ContactSociete cs1 = new ContactSociete();
+        cs1.setMatricule("040002");
+        cs1.setSocieteId(10L);
+        ContactSociete cs2 = new ContactSociete();
+        cs2.setMatricule("040002");
+        cs2.setSocieteId(20L);
+
+        Societe soc1 = new Societe();
+        soc1.setId(10L);
+        soc1.setIdentifiantUnique("S-0001-26");
+        Societe soc2 = new Societe();
+        soc2.setId(20L);
+        soc2.setIdentifiantUnique("S-0002-26");
+
+        AclSid sid1 = new AclSid();
+        sid1.setSidType("SOCIETE");
+        sid1.setSidValue("s-0001-26");
+        AclSid sid2 = new AclSid();
+        sid2.setSidType("SOCIETE");
+        sid2.setSidValue("s-0002-26");
+
+        when(contactSocieteRepository.findByMatriculeNormalized("040002")).thenReturn(List.of(cs1, cs2));
+        when(societeRepository.findAllByIdIn(Set.of(10L, 20L))).thenReturn(List.of(soc1, soc2));
+        when(aclSidRepository.findBySidTypeAndSidValueIn("SOCIETE", List.of("s-0001-26", "s-0002-26")))
+            .thenReturn(List.of(sid1, sid2));
+
+        AclDiagnosticSidsDTO result = aclUtilService.diagnoseCurrentUserSids();
+
+        assertThat(result.getLogin()).isEqualTo("040002");
+        assertThat(result.getPrincipalSid()).isEqualTo("040002");
+        assertThat(result.getSocieteSids()).containsExactly("s-0001-26", "s-0002-26");
+        assertThat(result.getEffectiveSids()).containsExactly("USER:040002", "SOCIETE:s-0001-26", "SOCIETE:s-0002-26");
+        assertThat(result.getStatus()).isEqualTo("OK");
+        assertThat(result.getWarnings()).isEmpty();
+        assertThat(result.getTokenAuthorities()).containsExactly("ROLE_Can_Create_WO", "ROLE_USER");
     }
 }
