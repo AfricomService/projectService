@@ -153,3 +153,7 @@ jhipster:
 application:
   dir-piece-jointe: /home/gpm/piecesJointes
 
+keycloak-admin:
+  server-url: ${KEYCLOAK_ADMIN_URL:http://testafricom/auth}
+  realm: ${KEYCLOAK_ADMIN_REALM:AfricomProd}
+
