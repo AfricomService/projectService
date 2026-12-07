@@ -1,6 +1,7 @@
 package com.gpm.project.repository;
 
 import com.gpm.project.domain.AffaireSocieteAdj;
+import java.util.Collection;
 import java.util.List;
 import org.springframework.data.jpa.repository.*;
 import org.springframework.data.repository.query.Param;
@@ -20,4 +21,6 @@ public interface AffaireSocieteAdjRepository extends JpaRepository<AffaireSociet
     List<AffaireSocieteAdj> findAllByAffaireId(@Param("affaireId") Long affaireId);
 
     List<AffaireSocieteAdj> findByAffaireId(Long affaireId);
+
+    List<AffaireSocieteAdj> findByAffaireIdIn(Collection<Long> affaireIds);
 }
