@@ -2,10 +2,16 @@ package com.gpm.project.service;
 
 import com.gpm.project.domain.AclEntry;
 import com.gpm.project.domain.AclSid;
+import com.gpm.project.domain.ContactSociete;
+import com.gpm.project.domain.Societe;
 import com.gpm.project.domain.enumeration.AclPermission;
 import com.gpm.project.repository.AclEntryRepository;
 import com.gpm.project.repository.AclSidRepository;
+import com.gpm.project.repository.ContactSocieteRepository;
+import com.gpm.project.repository.SocieteRepository;
+import com.gpm.project.security.AuthoritiesConstants;
 import com.gpm.project.security.SecurityUtils;
+import com.gpm.project.service.dto.AclDiagnosticSidsDTO;
 import java.io.Serializable;
 import java.util.*;
 import java.util.stream.Collectors;
@@ -26,13 +32,23 @@ public class AclUtilService {
 
     public static final String SID_USER = "USER";
     public static final String SID_ROLE = "ROLE";
+    public static final String SID_SOCIETE = "SOCIETE";
 
     private final AclEntryRepository aclEntryRepository;
     private final AclSidRepository aclSidRepository;
+    private final ContactSocieteRepository contactSocieteRepository;
+    private final SocieteRepository societeRepository;
 
-    public AclUtilService(AclEntryRepository aclEntryRepository, AclSidRepository aclSidRepository) {
+    public AclUtilService(
+        AclEntryRepository aclEntryRepository,
+        AclSidRepository aclSidRepository,
+        ContactSocieteRepository contactSocieteRepository,
+        SocieteRepository societeRepository
+    ) {
         this.aclEntryRepository = aclEntryRepository;
         this.aclSidRepository = aclSidRepository;
+        this.contactSocieteRepository = contactSocieteRepository;
+        this.societeRepository = societeRepository;
     }
 
     // ---------------------------------------------------------------------
@@ -41,28 +57,130 @@ public class AclUtilService {
 
     /** Get an existing SID or create it. */
     public AclSid getOrCreateSid(String sidType, String sidValue) {
+        String normalizedValue = normalizeSidValue(sidType, sidValue);
+        if (normalizedValue == null) {
+            throw new IllegalArgumentException("SID value must not be null or blank for type " + sidType);
+        }
         return aclSidRepository
-            .findBySidTypeAndSidValue(sidType, sidValue)
+            .findBySidTypeAndSidValue(sidType, normalizedValue)
             .orElseGet(() -> {
                 AclSid sid = new AclSid();
                 sid.setSidType(sidType);
-                sid.setSidValue(sidValue);
-                sid.setSidKey(sidType + ":" + sidValue);
+                sid.setSidValue(normalizedValue);
+                sid.setSidKey(sidType + ":" + normalizedValue);
                 return aclSidRepository.save(sid);
             });
     }
 
-    /** All SIDs that represent the current user: his USER sid + one sid per role. */
+    /** All SIDs that represent the current user: USER sid + dynamic SOCIETE SIDs for all assigned societies. */
     @Transactional(readOnly = true)
     public List<AclSid> getCurrentUserSids() {
-        List<AclSid> sids = new ArrayList<>();
+        Optional<String> loginOpt = SecurityUtils.getCurrentUserLogin().map(String::trim).filter(s -> !s.isEmpty());
+        if (loginOpt.isEmpty()) {
+            return Collections.emptyList();
+        }
+        String rawLogin = loginOpt.get();
+        String normalizedLogin = rawLogin.toLowerCase(Locale.ROOT);
 
-        SecurityUtils.getCurrentUserLogin().map(login -> getOrCreateSid(SID_USER, login)).ifPresent(sids::add);
+        Map<Long, AclSid> sidsById = new LinkedHashMap<>();
+        Set<String> userValues = new LinkedHashSet<>();
+        userValues.add(normalizedLogin);
+        userValues.add(rawLogin);
+        aclSidRepository.findBySidTypeAndSidValueIn(SID_USER, userValues).forEach(sid -> sidsById.put(sid.getId(), sid));
 
-        //        SecurityUtils.getCurrentUserAuthorities()
-        //            .forEach(auth -> sids.add(getOrCreateSid(SID_ROLE, auth)));
+        Set<String> societeCodes = resolveSocieteCodesForLogin(rawLogin);
+        if (!societeCodes.isEmpty()) {
+            aclSidRepository.findBySidTypeAndSidValueIn(SID_SOCIETE, societeCodes).forEach(sid -> sidsById.put(sid.getId(), sid));
+        }
 
-        return sids;
+        return new ArrayList<>(sidsById.values());
+    }
+
+    /**
+     * Resolves diagnostic SID details for the currently authenticated user without mutating any state.
+     */
+    @Transactional(readOnly = true)
+    public AclDiagnosticSidsDTO diagnoseCurrentUserSids() {
+        AclDiagnosticSidsDTO dto = new AclDiagnosticSidsDTO();
+        dto.setTokenAuthorities(SecurityUtils.getCurrentUserAuthorities());
+
+        Optional<String> loginOpt = SecurityUtils.getCurrentUserLogin().map(String::trim).filter(s -> !s.isEmpty());
+        if (loginOpt.isEmpty()) {
+            dto.setStatus("UNAUTHENTICATED");
+            dto.setMessage("Aucun utilisateur authentifié.");
+            dto.setWarnings(List.of("Aucun login trouvé dans le contexte de sécurité."));
+            return dto;
+        }
+
+        String rawLogin = loginOpt.get();
+        String normalizedLogin = rawLogin.toLowerCase(Locale.ROOT);
+        dto.setLogin(rawLogin);
+        dto.setPrincipalSid(normalizedLogin);
+
+        List<String> warnings = new ArrayList<>();
+        List<String> societeCodes = resolveSocieteCodesForLogin(rawLogin).stream().sorted().collect(Collectors.toList());
+        dto.setSocieteSids(societeCodes);
+
+        Set<String> existingSocieteSidsInDb = societeCodes.isEmpty()
+            ? Collections.emptySet()
+            : aclSidRepository
+                .findBySidTypeAndSidValueIn(SID_SOCIETE, societeCodes)
+                .stream()
+                .map(AclSid::getSidValue)
+                .collect(Collectors.toSet());
+
+        List<String> effectiveSids = new ArrayList<>();
+        effectiveSids.add(SID_USER + ":" + normalizedLogin);
+        for (String code : societeCodes) {
+            String key = SID_SOCIETE + ":" + code;
+            effectiveSids.add(key);
+            if (!existingSocieteSidsInDb.contains(code)) {
+                warnings.add("SID société '" + key + "' absent de acl_sid (aucune affaire associée).");
+            }
+        }
+        if (societeCodes.isEmpty()) {
+            warnings.add("Aucun ContactSociete rattaché au matricule '" + rawLogin + "'.");
+        }
+
+        dto.setEffectiveSids(effectiveSids);
+        dto.setWarnings(warnings);
+        dto.setStatus(warnings.isEmpty() ? "OK" : "WARNING");
+        dto.setMessage(warnings.isEmpty() ? "SID personnel et sociétés résolus." : "SID personnel résolu avec avertissements.");
+        return dto;
+    }
+
+    private Set<String> resolveSocieteCodesForLogin(String login) {
+        Set<Long> societeIds = contactSocieteRepository
+            .findByMatriculeNormalized(login)
+            .stream()
+            .map(ContactSociete::getSocieteId)
+            .filter(Objects::nonNull)
+            .collect(Collectors.toCollection(LinkedHashSet::new));
+        if (societeIds.isEmpty()) {
+            return Collections.emptySet();
+        }
+        return societeRepository
+            .findAllByIdIn(societeIds)
+            .stream()
+            .map(Societe::getIdentifiantUnique)
+            .filter(Objects::nonNull)
+            .map(code -> code.trim().toLowerCase(Locale.ROOT))
+            .filter(code -> !code.isEmpty())
+            .collect(Collectors.toCollection(LinkedHashSet::new));
+    }
+
+    private String normalizeSidValue(String sidType, String sidValue) {
+        if (sidValue == null) {
+            return null;
+        }
+        String trimmed = sidValue.trim();
+        if (trimmed.isEmpty()) {
+            return null;
+        }
+        if (SID_USER.equals(sidType) || SID_SOCIETE.equals(sidType)) {
+            return trimmed.toLowerCase(Locale.ROOT);
+        }
+        return trimmed;
     }
 
     // ---------------------------------------------------------------------
@@ -97,6 +215,51 @@ public class AclUtilService {
         return grantPermission(objectType, objectId, SID_ROLE, role, permission);
     }
 
+    public AclEntry grantToSociete(String objectType, Long objectId, String societeCode, AclPermission permission) {
+        return grantPermission(objectType, objectId, SID_SOCIETE, societeCode, permission);
+    }
+
+    /**
+     * Synchronizes society-level READ permissions on an object with the active company codes
+     * (e.g. principal society + intermediate societies). Stale SOCIETE SIDs are removed.
+     */
+    public void syncSocieteReadPermissions(String objectType, Long objectId, Collection<String> activeSocieteCodes) {
+        Set<String> normalizedCodes = activeSocieteCodes == null
+            ? Collections.emptySet()
+            : activeSocieteCodes
+                .stream()
+                .filter(Objects::nonNull)
+                .map(code -> code.trim().toLowerCase(Locale.ROOT))
+                .filter(code -> !code.isEmpty())
+                .collect(Collectors.toCollection(LinkedHashSet::new));
+
+        List<AclEntry> existingEntries = aclEntryRepository.findByObjectTypeAndObjectId(objectType, objectId);
+        List<Long> existingSidIds = existingEntries.stream().map(AclEntry::getSidId).distinct().collect(Collectors.toList());
+        Map<Long, AclSid> sidsById = existingSidIds.isEmpty()
+            ? Collections.emptyMap()
+            : aclSidRepository.findByIdIn(existingSidIds).stream().collect(Collectors.toMap(AclSid::getId, s -> s));
+
+        Set<String> alreadyReadableCodes = new HashSet<>();
+        for (AclEntry entry : existingEntries) {
+            AclSid sid = sidsById.get(entry.getSidId());
+            if (sid == null || !SID_SOCIETE.equals(sid.getSidType())) {
+                continue;
+            }
+            String code = sid.getSidValue();
+            if (!normalizedCodes.contains(code)) {
+                aclEntryRepository.delete(entry);
+            } else if (Boolean.TRUE.equals(entry.getCanRead())) {
+                alreadyReadableCodes.add(code);
+            }
+        }
+
+        for (String code : normalizedCodes) {
+            if (!alreadyReadableCodes.contains(code)) {
+                grantToSociete(objectType, objectId, code, AclPermission.READ);
+            }
+        }
+    }
+
     /** Grant full access (read + write) — typically used for the creator/owner. */
     public AclEntry grantOwner(String objectType, Long objectId, String login) {
         AclEntry entry = grantToUser(objectType, objectId, login, AclPermission.READ);
@@ -110,8 +273,12 @@ public class AclUtilService {
 
     /** Revoke one permission. If no permission remains, the entry is deleted. */
     public void revokePermission(String objectType, Long objectId, String sidType, String sidValue, AclPermission permission) {
+        String normalizedValue = normalizeSidValue(sidType, sidValue);
+        if (normalizedValue == null) {
+            return;
+        }
         aclSidRepository
-            .findBySidTypeAndSidValue(sidType, sidValue)
+            .findBySidTypeAndSidValue(sidType, normalizedValue)
             .ifPresent(sid ->
                 aclEntryRepository
                     .findByObjectTypeAndObjectIdAndSidId(objectType, objectId, sid.getId())
@@ -128,8 +295,12 @@ public class AclUtilService {
 
     /** Remove every permission entry a sid has on an object. */
     public void revokeAllForSid(String objectType, Long objectId, String sidType, String sidValue) {
+        String normalizedValue = normalizeSidValue(sidType, sidValue);
+        if (normalizedValue == null) {
+            return;
+        }
         aclSidRepository
-            .findBySidTypeAndSidValue(sidType, sidValue)
+            .findBySidTypeAndSidValue(sidType, normalizedValue)
             .ifPresent(sid ->
                 aclEntryRepository
                     .findByObjectTypeAndObjectIdAndSidId(objectType, objectId, sid.getId())
@@ -146,9 +317,12 @@ public class AclUtilService {
     // CHECK
     // ---------------------------------------------------------------------
 
-    /** Does the CURRENT user have this permission on this object? (USER sid + ROLE sids) */
+    /** Does the CURRENT user have this permission on this object? (USER sid + SOCIETE sids + ROLE_ADMIN bypass) */
     @Transactional(readOnly = true)
     public boolean hasPermission(String objectType, Long objectId, AclPermission permission) {
+        if (SecurityUtils.hasCurrentUserThisAuthority(AuthoritiesConstants.ADMIN)) {
+            return true;
+        }
         List<Long> sidIds = getCurrentUserSids().stream().map(AclSid::getId).collect(Collectors.toList());
         if (sidIds.isEmpty()) return false;
 
@@ -159,13 +333,25 @@ public class AclUtilService {
             .anyMatch(e -> checkPermission(e, permission));
     }
 
-    /** Does a SPECIFIC login (plus its roles) have this permission? Useful for admin screens. */
+    /** Does a SPECIFIC login (plus its roles and societies) have this permission? Useful for admin screens. */
     @Transactional(readOnly = true)
     public boolean hasPermission(String objectType, Long objectId, AclPermission permission, String login, Collection<String> roles) {
         List<Long> sidIds = new ArrayList<>();
-        aclSidRepository.findBySidTypeAndSidValue(SID_USER, login).map(AclSid::getId).ifPresent(sidIds::add);
-        for (String role : roles) {
-            aclSidRepository.findBySidTypeAndSidValue(SID_ROLE, role).map(AclSid::getId).ifPresent(sidIds::add);
+        String normalizedLogin = normalizeSidValue(SID_USER, login);
+        if (normalizedLogin != null) {
+            aclSidRepository.findBySidTypeAndSidValue(SID_USER, normalizedLogin).map(AclSid::getId).ifPresent(sidIds::add);
+            Set<String> societeCodes = resolveSocieteCodesForLogin(normalizedLogin);
+            if (!societeCodes.isEmpty()) {
+                aclSidRepository.findBySidTypeAndSidValueIn(SID_SOCIETE, societeCodes).stream().map(AclSid::getId).forEach(sidIds::add);
+            }
+        }
+        if (roles != null) {
+            for (String role : roles) {
+                aclSidRepository.findBySidTypeAndSidValue(SID_ROLE, role).map(AclSid::getId).ifPresent(sidIds::add);
+            }
+        }
+        if (sidIds.isEmpty()) {
+            return false;
         }
         return aclEntryRepository
             .findByObjectTypeAndObjectId(objectType, objectId)

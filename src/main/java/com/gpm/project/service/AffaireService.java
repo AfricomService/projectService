@@ -9,20 +9,27 @@ import com.gpm.project.security.AuthoritiesConstants; // << ACL
 import com.gpm.project.security.SecurityUtils;
 import com.gpm.project.service.dto.AffaireAclInfoDTO;
 import com.gpm.project.service.dto.AffaireDTO;
+import com.gpm.project.service.dto.AffaireWorkOrderDTO;
+import com.gpm.project.service.dto.SocieteRefDTO;
 import com.gpm.project.service.mapper.AffaireMapper;
 import com.gpm.project.web.rest.errors.BadRequestAlertException;
 import java.time.ZonedDateTime;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
-import java.util.Set;
 import java.util.List;
+import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
 import java.util.stream.Collectors;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.data.domain.Page;
+import org.springframework.data.domain.PageImpl;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Pageable;
 import org.springframework.security.access.AccessDeniedException; // << ACL
@@ -58,6 +65,12 @@ public class AffaireService {
 
     private final ContactSocieteRepository contactSocieteRepository;
 
+    private final SocieteRepository societeRepository;
+
+    private final ClientRepository clientRepository;
+
+    private final ContactRepository contactRepository;
+
     public AffaireService(
         AffaireRepository affaireRepository,
         AffaireMapper affaireMapper,
@@ -67,7 +80,10 @@ public class AffaireService {
         AclUtilService aclUtilService,
         RoleContactSocieteRepository roleContactSocieteRepository,
         UserAuthSocieteRepository userAuthSocieteRepository,
-        ContactSocieteRepository contactSocieteRepository
+        ContactSocieteRepository contactSocieteRepository,
+        SocieteRepository societeRepository,
+        ClientRepository clientRepository,
+        ContactRepository contactRepository
     ) {
         this.affaireRepository = affaireRepository;
         this.affaireMapper = affaireMapper;
@@ -78,6 +94,9 @@ public class AffaireService {
         this.roleContactSocieteRepository = roleContactSocieteRepository;
         this.userAuthSocieteRepository = userAuthSocieteRepository;
         this.contactSocieteRepository = contactSocieteRepository;
+        this.societeRepository = societeRepository;
+        this.clientRepository = clientRepository;
+        this.contactRepository = contactRepository;
     }
 
     public void changeStatut(String newStatut, Long affaireId) {
@@ -91,31 +110,22 @@ public class AffaireService {
 
             switch (statut) {
                 case EtudeOpportunite:
-                    aclUtilService.grantToUser(
-                        OBJECT_TYPE,
-                        affaireId,
-                        affaire.getClient().getIdentifiantUnique().toLowerCase(),
-                        AclPermission.READ
-                    );
+                    grantClientAndContactsRead(affaire, affaireId);
                     break;
                 case ExecutionDesTravaux:
                     // Works for a first activation AND for a reactivation after Fin:
-                    // 1. everybody drops to READ only (creator, logistique, managers, client, old responsable)
+                    // 1. everybody drops to READ only (creator, logistique, societes, client, old responsable)
                     aclUtilService.makeReadOnlyForAll(OBJECT_TYPE, affaireId);
 
                     // 2. only the current project manager gets WRITE
                     String responsable = affaire.getResponsableProjetUserLogin();
                     if (responsable != null && !responsable.isBlank()) {
-                        aclUtilService.grantToUser(OBJECT_TYPE, affaireId, responsable.toLowerCase(), AclPermission.WRITE);
+                        aclUtilService.grantToUser(OBJECT_TYPE, affaireId, responsable, AclPermission.WRITE);
                     }
 
-                    // 3. client keeps READ
-                    aclUtilService.grantToUser(
-                        OBJECT_TYPE,
-                        affaireId,
-                        affaire.getClient().getIdentifiantUnique().toLowerCase(),
-                        AclPermission.READ
-                    );
+                    // 3. client (demandeur + finale) and their contacts + attached companies keep READ
+                    grantClientAndContactsRead(affaire, affaireId);
+                    syncSocietesAcl(affaireId, affaire.getSocieteId());
                     break;
                 case ClotureProjet:
                     break;
@@ -193,18 +203,75 @@ public class AffaireService {
         Long societeId = affaire.getSocieteId();
 
         // 1. Creator: READ + WRITE
-        aclUtilService.grantOwner(OBJECT_TYPE, affaireId, currentLogin.toLowerCase());
+        aclUtilService.grantOwner(OBJECT_TYPE, affaireId, currentLogin);
 
         // 2. Company logistics contacts: WRITE
         grantRolePermission("LOGISTIQUE", societeId, affaireId, AclPermission.WRITE);
 
         // 3. Project manager: READ
-        aclUtilService.grantToUser(OBJECT_TYPE, affaireId, affaireDTO.getResponsableProjetUserLogin().toLowerCase(), AclPermission.READ);
+        if (affaireDTO.getResponsableProjetUserLogin() != null && !affaireDTO.getResponsableProjetUserLogin().isBlank()) {
+            aclUtilService.grantToUser(OBJECT_TYPE, affaireId, affaireDTO.getResponsableProjetUserLogin(), AclPermission.READ);
+        }
 
-        // 4. Company managers: READ
-        grantRolePermission("MANAGER", societeId, affaireId, AclPermission.READ);
+        // 4. Company-level READ for all current & future contacts of principal + intermediate societies
+        syncSocietesAcl(affaireId, societeId);
 
         return withPermissions(affaireMapper.toDto(affaire));
+    }
+
+    private void syncSocietesAcl(Long affaireId, Long principalSocieteId) {
+        if (affaireId == null) {
+            return;
+        }
+        Set<Long> societeIds = new LinkedHashSet<>();
+        if (principalSocieteId != null) {
+            societeIds.add(principalSocieteId);
+        }
+        affaireSocieteAdjRepository
+            .findByAffaireId(affaireId)
+            .stream()
+            .map(AffaireSocieteAdj::getSocieteId)
+            .filter(Objects::nonNull)
+            .forEach(societeIds::add);
+
+        List<String> societeCodes = societeIds.isEmpty()
+            ? Collections.emptyList()
+            : societeRepository
+                .findAllByIdIn(societeIds)
+                .stream()
+                .map(Societe::getIdentifiantUnique)
+                .filter(Objects::nonNull)
+                .collect(Collectors.toList());
+
+        aclUtilService.syncSocieteReadPermissions(OBJECT_TYPE, affaireId, societeCodes);
+    }
+
+    private void grantClientAndContactsRead(Affaire affaire, Long affaireId) {
+        Set<Long> clientIdsToGrant = new LinkedHashSet<>();
+        if (affaire.getClient() != null) {
+            if (affaire.getClient().getIdentifiantUnique() != null && !affaire.getClient().getIdentifiantUnique().isBlank()) {
+                aclUtilService.grantToUser(OBJECT_TYPE, affaireId, affaire.getClient().getIdentifiantUnique(), AclPermission.READ);
+            }
+            if (affaire.getClient().getId() != null) {
+                clientIdsToGrant.add(affaire.getClient().getId());
+            }
+        }
+        if (affaire.getClientCommande() != null) {
+            clientRepository
+                .findById(affaire.getClientCommande())
+                .map(Client::getIdentifiantUnique)
+                .filter(idUnique -> idUnique != null && !idUnique.isBlank())
+                .ifPresent(idUnique -> aclUtilService.grantToUser(OBJECT_TYPE, affaireId, idUnique, AclPermission.READ));
+            clientIdsToGrant.add(affaire.getClientCommande());
+        }
+        for (Long clientId : clientIdsToGrant) {
+            contactRepository
+                .findByClientId(clientId)
+                .stream()
+                .map(Contact::getIdentifiantUnique)
+                .filter(login -> login != null && !login.isBlank())
+                .forEach(login -> aclUtilService.grantToUser(OBJECT_TYPE, affaireId, login, AclPermission.READ));
+        }
     }
 
     private void grantRolePermission(String roleCode, Long societeId, Long affaireId, AclPermission permission) {
@@ -324,6 +391,7 @@ public class AffaireService {
         assertWrite(affaireDTO.getId()); // << ACL
         Affaire affaire = affaireMapper.toEntity(affaireDTO);
         affaire = affaireRepository.save(affaire);
+        syncSocietesAcl(affaire.getId(), affaire.getSocieteId());
         return withPermissions(affaireMapper.toDto(affaire));
     }
 
@@ -332,7 +400,7 @@ public class AffaireService {
 
         affaireSocieteAdjRepository.deleteByAffaireId(affaireId);
 
-        if (!societeIds.isEmpty()) {
+        if (societeIds != null && !societeIds.isEmpty()) {
             societeIds.forEach(cl -> {
                 AffaireSocieteAdj affaireSocieteAdj = new AffaireSocieteAdj();
                 affaireSocieteAdj.setSocieteId(cl.longValue());
@@ -340,6 +408,9 @@ public class AffaireService {
                 affaireSocieteAdjRepository.save(affaireSocieteAdj);
             });
         }
+
+        Long principalSocieteId = affaireRepository.findById(affaireId).map(Affaire::getSocieteId).orElse(null);
+        syncSocietesAcl(affaireId, principalSocieteId);
     }
 
     /**
@@ -360,6 +431,10 @@ public class AffaireService {
                 return existingAffaire;
             })
             .map(affaireRepository::save)
+            .map(saved -> {
+                syncSocietesAcl(saved.getId(), saved.getSocieteId());
+                return saved;
+            })
             .map(affaireMapper::toDto)
             .map(this::withPermissions);
     }
@@ -419,7 +494,144 @@ public class AffaireService {
     @Transactional(readOnly = true)
     public Page<AffaireDTO> findByStatutAndSearch(StatutAffaire statut, String search, Pageable pageable) {
         log.debug("Request to search Affaires by statut : {} and search : {}", statut, search);
-        return affaireRepository.findByStatutAndSearch(statut, search, pageable).map(affaireMapper::toDto);
+        return findAccessibleByStatutAndSearchPage(statut, search, pageable).map(affaireMapper::toDto);
+    }
+
+    /**
+     * Paginated minimalist Affaire options for WorkOrder selection, filtered by caller ACLs.
+     */
+    @Transactional(readOnly = true)
+    public Page<AffaireWorkOrderDTO> findWorkOrderOptions(StatutAffaire statut, String search, Pageable pageable) {
+        log.debug("Request to search AffaireWorkOrderDTO options by statut : {} and search : {}", statut, search);
+        Page<Affaire> page = findAccessibleByStatutAndSearchPage(statut, search, pageable);
+        List<AffaireWorkOrderDTO> dtos = toWorkOrderDtos(page.getContent());
+        return new PageImpl<>(dtos, page.getPageable(), page.getTotalElements());
+    }
+
+    /**
+     * Minimalist single Affaire view for WorkOrder form/detail, enforcing READ ACL.
+     */
+    @Transactional(readOnly = true)
+    public Optional<AffaireWorkOrderDTO> findWorkOrderView(Long id) {
+        log.debug("Request to get AffaireWorkOrderDTO view for id : {}", id);
+        if (!aclUtilService.canRead(OBJECT_TYPE, id)) {
+            throw new AccessDeniedException("Pas d'accès en lecture à l'affaire " + id);
+        }
+        return affaireRepository
+            .findOneWithEagerRelationships(id)
+            .map(Collections::singletonList)
+            .map(this::toWorkOrderDtos)
+            .filter(list -> !list.isEmpty())
+            .map(list -> list.get(0));
+    }
+
+    /**
+     * Batch minimalist Affaire views for WorkOrder list, filtered by caller ACLs.
+     */
+    @Transactional(readOnly = true)
+    public List<AffaireWorkOrderDTO> findWorkOrderViewsByIds(List<Long> ids) {
+        if (ids == null || ids.isEmpty()) {
+            return Collections.emptyList();
+        }
+        List<Long> distinctIds = ids.stream().filter(Objects::nonNull).distinct().collect(Collectors.toList());
+        if (distinctIds.isEmpty()) {
+            return Collections.emptyList();
+        }
+        List<Affaire> affaires;
+        if (SecurityUtils.hasCurrentUserThisAuthority(AuthoritiesConstants.ADMIN)) {
+            affaires = affaireRepository.findByIdInWithClient(distinctIds);
+        } else {
+            List<Long> sidIds = aclUtilService.getCurrentUserSids().stream().map(AclSid::getId).collect(Collectors.toList());
+            if (sidIds.isEmpty()) {
+                return Collections.emptyList();
+            }
+            affaires = affaireRepository.findByIdInWithClientAccessible(distinctIds, sidIds);
+        }
+        return toWorkOrderDtos(affaires);
+    }
+
+    private Page<Affaire> findAccessibleByStatutAndSearchPage(StatutAffaire statut, String search, Pageable pageable) {
+        if (SecurityUtils.hasCurrentUserThisAuthority(AuthoritiesConstants.ADMIN)) {
+            return affaireRepository.findByStatutAndSearch(statut, search, pageable);
+        }
+        List<Long> sidIds = aclUtilService.getCurrentUserSids().stream().map(AclSid::getId).collect(Collectors.toList());
+        if (sidIds.isEmpty()) {
+            return Page.empty(pageable);
+        }
+        return affaireRepository.findByStatutAndSearchAccessible(statut, search, sidIds, pageable);
+    }
+
+    private List<AffaireWorkOrderDTO> toWorkOrderDtos(List<Affaire> affaires) {
+        if (affaires == null || affaires.isEmpty()) {
+            return Collections.emptyList();
+        }
+
+        List<Long> affaireIds = affaires.stream().map(Affaire::getId).filter(Objects::nonNull).collect(Collectors.toList());
+        Map<Long, List<Long>> adjSocieteIdsByAffaire = new LinkedHashMap<>();
+        Set<Long> allSocieteIds = new LinkedHashSet<>();
+
+        for (Affaire a : affaires) {
+            if (a.getSocieteId() != null) {
+                allSocieteIds.add(a.getSocieteId());
+            }
+        }
+        if (!affaireIds.isEmpty()) {
+            for (AffaireSocieteAdj adj : affaireSocieteAdjRepository.findByAffaireIdIn(affaireIds)) {
+                if (adj.getAffaireId() != null && adj.getSocieteId() != null) {
+                    adjSocieteIdsByAffaire.computeIfAbsent(adj.getAffaireId(), k -> new ArrayList<>()).add(adj.getSocieteId());
+                    allSocieteIds.add(adj.getSocieteId());
+                }
+            }
+        }
+
+        Map<Long, Societe> societesById = allSocieteIds.isEmpty()
+            ? Collections.emptyMap()
+            : societeRepository.findAllByIdIn(allSocieteIds).stream().collect(Collectors.toMap(Societe::getId, s -> s));
+
+        List<AffaireWorkOrderDTO> result = new ArrayList<>(affaires.size());
+        for (Affaire affaire : affaires) {
+            AffaireWorkOrderDTO dto = new AffaireWorkOrderDTO();
+            dto.setId(affaire.getId());
+            dto.setNumAffaire(affaire.getNumAffaire());
+            dto.setIdentifiantUnique(affaire.getIdentifiantUnique());
+            dto.setDesignationAffaire(affaire.getDesignationAffaire());
+            dto.setStatut(affaire.getStatut());
+            dto.setSocieteId(affaire.getSocieteId());
+            if (affaire.getSocieteId() != null) {
+                Societe principal = societesById.get(affaire.getSocieteId());
+                if (principal != null) {
+                    dto.setSocieteCode(principal.getIdentifiantUnique());
+                    dto.setSocieteRaisonSociale(principal.getRaisonSociale());
+                }
+            }
+
+            List<SocieteRefDTO> intermediaires = new ArrayList<>();
+            Set<Long> seenIntermediaireIds = new LinkedHashSet<>();
+            for (Long adjId : adjSocieteIdsByAffaire.getOrDefault(affaire.getId(), Collections.emptyList())) {
+                if (Objects.equals(adjId, affaire.getSocieteId()) || !seenIntermediaireIds.add(adjId)) {
+                    continue;
+                }
+                Societe adjSociete = societesById.get(adjId);
+                intermediaires.add(
+                    new SocieteRefDTO(
+                        adjId,
+                        adjSociete != null ? adjSociete.getIdentifiantUnique() : null,
+                        adjSociete != null ? adjSociete.getRaisonSociale() : null
+                    )
+                );
+            }
+            dto.setSocietesIntermediaires(intermediaires);
+
+            if (affaire.getClient() != null) {
+                dto.setClientId(affaire.getClient().getId());
+                dto.setClientRaisonSociale(affaire.getClient().getRaisonSociale());
+            }
+            dto.setClientCommande(affaire.getClientCommande());
+            dto.setResponsableProjetId(affaire.getResponsableProjetId());
+            dto.setCanRead(true);
+            result.add(dto);
+        }
+        return result;
     }
 
     /**

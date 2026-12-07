@@ -17,6 +17,9 @@ public interface ContactSocieteRepository extends JpaRepository<ContactSociete, 
 
     List<ContactSociete> findByIdInAndSocieteId(List<Long> ids, Long societeId);
 
+    @Query("select c from ContactSociete c where c.matricule is not null and lower(trim(c.matricule)) = lower(trim(:matricule))")
+    List<ContactSociete> findByMatriculeNormalized(@Param("matricule") String matricule);
+
     @Query(
         "select c from ContactSociete c where " +
         "(:societeId is null or c.societeId = :societeId) and " +

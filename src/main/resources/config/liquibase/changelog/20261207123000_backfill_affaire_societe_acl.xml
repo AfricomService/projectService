@@ -1,0 +1,45 @@
+<?xml version="1.0" encoding="utf-8"?>
+<databaseChangeLog
+    xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+    xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+    xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-latest.xsd">
+
+    <changeSet id="20261207123000-1" author="gpm">
+        <sql>
+            INSERT INTO acl_sid (id, sid_type, sid_value, sid_key)
+            SELECT nextval('sequence_generator'), 'SOCIETE', src.code_norm, 'SOCIETE:' || src.code_norm
+            FROM (
+                SELECT DISTINCT lower(trim(s.identifiant_unique)) AS code_norm
+                FROM societe s
+                WHERE s.identifiant_unique IS NOT NULL AND trim(s.identifiant_unique) &lt;&gt; ''
+            ) src
+            WHERE NOT EXISTS (
+                SELECT 1 FROM acl_sid existing
+                WHERE existing.sid_type = 'SOCIETE' AND existing.sid_value = src.code_norm
+            );
+        </sql>
+    </changeSet>
+
+    <changeSet id="20261207123000-2" author="gpm">
+        <sql>
+            INSERT INTO acl_entry (id, object_type, object_id, sid_id, can_read, can_write)
+            SELECT nextval('sequence_generator'), 'AFFAIRE', links.affaire_id, sid.id, true, false
+            FROM (
+                SELECT a.id AS affaire_id, lower(trim(s.identifiant_unique)) AS code_norm
+                FROM affaire a
+                JOIN societe s ON s.id = a.societe_id
+                WHERE a.societe_id IS NOT NULL AND s.identifiant_unique IS NOT NULL AND trim(s.identifiant_unique) &lt;&gt; ''
+                UNION
+                SELECT adj.affaire_id AS affaire_id, lower(trim(s.identifiant_unique)) AS code_norm
+                FROM affaire_societe_adj adj
+                JOIN societe s ON s.id = adj.societe_id
+                WHERE adj.affaire_id IS NOT NULL AND adj.societe_id IS NOT NULL AND s.identifiant_unique IS NOT NULL AND trim(s.identifiant_unique) &lt;&gt; ''
+            ) links
+            JOIN acl_sid sid ON sid.sid_type = 'SOCIETE' AND sid.sid_value = links.code_norm
+            WHERE NOT EXISTS (
+                SELECT 1 FROM acl_entry e
+                WHERE e.object_type = 'AFFAIRE' AND e.object_id = links.affaire_id AND e.sid_id = sid.id
+            );
+        </sql>
+    </changeSet>
+</databaseChangeLog>
