@@ -43,4 +43,11 @@ public interface ContactRepository extends JpaRepository<Contact, Long> {
     List<Contact> findByClientIdAndNomPrenomContainingIgnoreCase(Long clientId, String nomPrenom);
 
     List<Contact> findByStatusCompteKeycloak(String statusCompteKeycloak);
+
+    @Query(
+        "select distinct c.client.identifiantUnique from Contact c " +
+        "where c.identifiantUnique is not null and lower(trim(c.identifiantUnique)) = lower(trim(:login)) " +
+        "and c.client.identifiantUnique is not null"
+    )
+    List<String> findClientIdentifiantsByContactLogin(@Param("login") String login);
 }

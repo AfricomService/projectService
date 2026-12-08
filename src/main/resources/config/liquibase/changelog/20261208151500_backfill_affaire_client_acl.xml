@@ -1,0 +1,48 @@
+<?xml version="1.0" encoding="utf-8"?>
+<databaseChangeLog
+    xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+    xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+    xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-latest.xsd">
+
+    <changeSet id="20261208151500-1" author="gpm">
+        <sql>
+            INSERT INTO acl_sid (id, sid_type, sid_value, sid_key)
+            SELECT nextval('sequence_generator'), 'CLIENT', src.code_norm, 'CLIENT:' || src.code_norm
+            FROM (
+                SELECT DISTINCT lower(trim(c.identifiant_unique)) AS code_norm
+                FROM client c
+                WHERE c.identifiant_unique IS NOT NULL AND trim(c.identifiant_unique) &lt;&gt; ''
+            ) src
+            WHERE NOT EXISTS (
+                SELECT 1 FROM acl_sid existing
+                WHERE existing.sid_type = 'CLIENT' AND existing.sid_value = src.code_norm
+            );
+        </sql>
+    </changeSet>
+
+    <changeSet id="20261208151500-2" author="gpm">
+        <sql>
+            INSERT INTO acl_entry (id, object_type, object_id, sid_id, can_read, can_write)
+            SELECT nextval('sequence_generator'), 'AFFAIRE', links.affaire_id, sid.id, true, false
+            FROM (
+                SELECT a.id AS affaire_id, lower(trim(c.identifiant_unique)) AS code_norm
+                FROM affaire a
+                JOIN client c ON c.id = a.client_id
+                WHERE a.statut IN ('EtudeOpportunite', 'ExecutionDesTravaux', 'ClotureProjet', 'Fin')
+                  AND c.identifiant_unique IS NOT NULL AND trim(c.identifiant_unique) &lt;&gt; ''
+                UNION
+                SELECT a.id AS affaire_id, lower(trim(c.identifiant_unique)) AS code_norm
+                FROM affaire a
+                JOIN client c ON c.id = a.client_commande
+                WHERE a.statut IN ('EtudeOpportunite', 'ExecutionDesTravaux', 'ClotureProjet', 'Fin')
+                  AND a.client_commande IS NOT NULL
+                  AND c.identifiant_unique IS NOT NULL AND trim(c.identifiant_unique) &lt;&gt; ''
+            ) links
+            JOIN acl_sid sid ON sid.sid_type = 'CLIENT' AND sid.sid_value = links.code_norm
+            WHERE NOT EXISTS (
+                SELECT 1 FROM acl_entry e
+                WHERE e.object_type = 'AFFAIRE' AND e.object_id = links.affaire_id AND e.sid_id = sid.id
+            );
+        </sql>
+    </changeSet>
+</databaseChangeLog>

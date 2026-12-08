@@ -110,7 +110,7 @@ public class AffaireService {
 
             switch (statut) {
                 case EtudeOpportunite:
-                    grantClientAndContactsRead(affaire, affaireId);
+                    syncClientsAcl(affaire, affaireId);
                     break;
                 case ExecutionDesTravaux:
                     // Works for a first activation AND for a reactivation after Fin:
@@ -123,8 +123,8 @@ public class AffaireService {
                         aclUtilService.grantToUser(OBJECT_TYPE, affaireId, responsable, AclPermission.WRITE);
                     }
 
-                    // 3. client (demandeur + finale) and their contacts + attached companies keep READ
-                    grantClientAndContactsRead(affaire, affaireId);
+                    // 3. client (demandeur + finale) + attached companies keep READ
+                    syncClientsAcl(affaire, affaireId);
                     syncSocietesAcl(affaireId, affaire.getSocieteId());
                     break;
                 case ClotureProjet:
@@ -246,32 +246,51 @@ public class AffaireService {
         aclUtilService.syncSocieteReadPermissions(OBJECT_TYPE, affaireId, societeCodes);
     }
 
-    private void grantClientAndContactsRead(Affaire affaire, Long affaireId) {
-        Set<Long> clientIdsToGrant = new LinkedHashSet<>();
+    private void syncClientReadPermissionsIfActive(Affaire affaire) {
+        if (affaire == null || affaire.getStatut() == null) {
+            return;
+        }
+        switch (affaire.getStatut()) {
+            case EtudeOpportunite:
+            case ExecutionDesTravaux:
+            case ClotureProjet:
+            case Fin:
+                syncClientsAcl(affaire, affaire.getId());
+                break;
+            default:
+                break;
+        }
+    }
+
+    private void syncClientsAcl(Affaire affaire, Long affaireId) {
+        if (affaire == null || affaireId == null) {
+            return;
+        }
+        Set<String> clientCodes = new LinkedHashSet<>();
+        Set<Long> clientIdsToFetch = new LinkedHashSet<>();
+
         if (affaire.getClient() != null) {
-            if (affaire.getClient().getIdentifiantUnique() != null && !affaire.getClient().getIdentifiantUnique().isBlank()) {
-                aclUtilService.grantToUser(OBJECT_TYPE, affaireId, affaire.getClient().getIdentifiantUnique(), AclPermission.READ);
-            }
-            if (affaire.getClient().getId() != null) {
-                clientIdsToGrant.add(affaire.getClient().getId());
+            String directCode = affaire.getClient().getIdentifiantUnique();
+            if (directCode != null && !directCode.isBlank()) {
+                clientCodes.add(directCode.trim());
+            } else if (affaire.getClient().getId() != null) {
+                clientIdsToFetch.add(affaire.getClient().getId());
             }
         }
         if (affaire.getClientCommande() != null) {
+            clientIdsToFetch.add(affaire.getClientCommande());
+        }
+        if (!clientIdsToFetch.isEmpty()) {
             clientRepository
-                .findById(affaire.getClientCommande())
-                .map(Client::getIdentifiantUnique)
-                .filter(idUnique -> idUnique != null && !idUnique.isBlank())
-                .ifPresent(idUnique -> aclUtilService.grantToUser(OBJECT_TYPE, affaireId, idUnique, AclPermission.READ));
-            clientIdsToGrant.add(affaire.getClientCommande());
-        }
-        for (Long clientId : clientIdsToGrant) {
-            contactRepository
-                .findByClientId(clientId)
+                .findAllByIdIn(clientIdsToFetch)
                 .stream()
-                .map(Contact::getIdentifiantUnique)
-                .filter(login -> login != null && !login.isBlank())
-                .forEach(login -> aclUtilService.grantToUser(OBJECT_TYPE, affaireId, login, AclPermission.READ));
+                .map(Client::getIdentifiantUnique)
+                .filter(code -> code != null && !code.isBlank())
+                .map(String::trim)
+                .forEach(clientCodes::add);
         }
+
+        aclUtilService.syncClientReadPermissions(OBJECT_TYPE, affaireId, clientCodes);
     }
 
     private void grantRolePermission(String roleCode, Long societeId, Long affaireId, AclPermission permission) {
@@ -337,7 +356,20 @@ public class AffaireService {
                         .distinct()
                         .collect(Collectors.toList())
                 );
-                info.setClientId(affaire.getClient() != null ? affaire.getClient().getId() : null);
+                if (affaire.getClient() != null) {
+                    info.setClientId(affaire.getClient().getId());
+                    String clientCode = affaire.getClient().getIdentifiantUnique();
+                    if ((clientCode == null || clientCode.isBlank()) && affaire.getClient().getId() != null) {
+                        clientCode = clientRepository.findIdentifiantUniqueById(affaire.getClient().getId()).orElse(null);
+                    }
+                    info.setClientIdentifiantUnique(clientCode);
+                }
+                if (affaire.getClientCommande() != null) {
+                    info.setClientCommandeId(affaire.getClientCommande());
+                    clientRepository
+                        .findIdentifiantUniqueById(affaire.getClientCommande())
+                        .ifPresent(info::setClientCommandeIdentifiantUnique);
+                }
                 info.setResponsableProjetId(affaire.getResponsableProjetId());
                 info.setResponsableProjetUserLogin(affaire.getResponsableProjetUserLogin());
                 if (affaire.getResponsableProjetId() != null && !affaire.getResponsableProjetId().isBlank()) {
@@ -392,6 +424,7 @@ public class AffaireService {
         Affaire affaire = affaireMapper.toEntity(affaireDTO);
         affaire = affaireRepository.save(affaire);
         syncSocietesAcl(affaire.getId(), affaire.getSocieteId());
+        syncClientReadPermissionsIfActive(affaire);
         return withPermissions(affaireMapper.toDto(affaire));
     }
 
@@ -433,6 +466,7 @@ public class AffaireService {
             .map(affaireRepository::save)
             .map(saved -> {
                 syncSocietesAcl(saved.getId(), saved.getSocieteId());
+                syncClientReadPermissionsIfActive(saved);
                 return saved;
             })
             .map(affaireMapper::toDto)
