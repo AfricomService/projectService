@@ -1,6 +1,7 @@
 package com.gpm.project.web.rest;
 
 import com.gpm.project.repository.ContactRepository;
+import com.gpm.project.service.AclUtilService;
 import com.gpm.project.service.ContactService;
 import com.gpm.project.service.KeycloakAdminService;
 import com.gpm.project.service.dto.ContactDTO;
@@ -49,10 +50,18 @@ public class ContactResource {
 
     private final KeycloakAdminService keycloakAdminService;
 
-    public ContactResource(ContactService contactService, ContactRepository contactRepository, KeycloakAdminService keycloakAdminService) {
+    private final AclUtilService aclUtilService;
+
+    public ContactResource(
+        ContactService contactService,
+        ContactRepository contactRepository,
+        KeycloakAdminService keycloakAdminService,
+        AclUtilService aclUtilService
+    ) {
         this.contactService = contactService;
         this.contactRepository = contactRepository;
         this.keycloakAdminService = keycloakAdminService;
+        this.aclUtilService = aclUtilService;
     }
 
     /**
@@ -283,5 +292,15 @@ public class ContactResource {
             .distinct()
             .collect(Collectors.toList());
         return ResponseEntity.ok(logins);
+    }
+
+    /**
+     * {@code GET  /clients/codes-by-login} : returns distinct normalized lowercase Client.identifiantUnique codes
+     * attached to the given login (via Contact.identifiantUnique or Client.identifiantUnique).
+     */
+    @GetMapping("/clients/codes-by-login")
+    public ResponseEntity<List<String>> getClientCodesByLogin(@RequestParam String login) {
+        log.debug("REST request to get client codes for login : {}", login);
+        return ResponseEntity.ok(new java.util.ArrayList<>(aclUtilService.resolveClientCodesForLogin(login)));
     }
 }

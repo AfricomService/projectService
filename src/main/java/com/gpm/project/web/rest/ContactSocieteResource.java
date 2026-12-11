@@ -6,8 +6,11 @@ import com.gpm.project.service.KeycloakAdminService;
 import com.gpm.project.service.dto.ContactSocieteDTO;
 import com.gpm.project.service.dto.ContactSocieteKeycloakUserCreationResultDTO;
 import com.gpm.project.web.rest.errors.BadRequestAlertException;
+import java.io.IOException;
 import java.net.URI;
 import java.net.URISyntaxException;
+import java.time.LocalDate;
+import org.springframework.http.MediaType;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
@@ -221,6 +224,45 @@ public class ContactSocieteResource {
         log.debug("REST request to search ContactSocietes : societeId={}, nomPrenom={}, matricule={}", societeId, nomPrenom, matricule);
         List<ContactSocieteDTO> result = contactSocieteService.search(societeId, nomPrenom, matricule);
         return ResponseEntity.ok().body(result);
+    }
+
+    /**
+     * {@code GET  /contact-societes/search-advanced} : recherche par texte, rôles et agences.
+     * Ex : ?societeId=2951&term=ksa&roleIds=1&roleIds=3&agenceIds=12
+     */
+    @GetMapping("/contact-societes/search-advanced")
+    public ResponseEntity<List<ContactSocieteDTO>> searchAdvancedContactSocietes(
+        @RequestParam Long societeId,
+        @RequestParam(required = false) String term,
+        @RequestParam(required = false) List<Long> roleIds,
+        @RequestParam(required = false) List<Long> agenceIds
+    ) {
+        log.debug("REST request to advanced search ContactSocietes : societeId={}, term={}, roleIds={}, agenceIds={}", societeId, term, roleIds, agenceIds);
+        List<ContactSocieteDTO> result = contactSocieteService.searchAdvanced(societeId, term, roleIds, agenceIds);
+        return ResponseEntity.ok().body(result);
+    }
+
+    /**
+     * {@code GET  /contact-societes/export-excel} : export Excel des contacts (mêmes filtres que search-advanced).
+     */
+    @GetMapping("/contact-societes/export-excel")
+    public ResponseEntity<byte[]> exportContactSocietesExcel(
+        @RequestParam Long societeId,
+        @RequestParam(required = false) String term,
+        @RequestParam(required = false) List<Long> roleIds,
+        @RequestParam(required = false) List<Long> agenceIds
+    ) throws IOException {
+        log.debug("REST request to export ContactSocietes to Excel : societeId={}", societeId);
+        byte[] file = contactSocieteService.exportToExcel(societeId, term, roleIds, agenceIds);
+        String filename = "contacts_" + LocalDate.now() + ".xlsx";
+
+        return ResponseEntity
+            .ok()
+            .header(HttpHeaders.CONTENT_DISPOSITION, "attachment; filename=\"" + filename + "\"")
+            .header(HttpHeaders.ACCESS_CONTROL_EXPOSE_HEADERS, HttpHeaders.CONTENT_DISPOSITION)
+            .contentType(MediaType.parseMediaType("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"))
+            .contentLength(file.length)
+            .body(file);
     }
 
     /**

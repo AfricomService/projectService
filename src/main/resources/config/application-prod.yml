@@ -156,4 +156,5 @@ application:
 keycloak-admin:
   server-url: ${KEYCLOAK_ADMIN_URL:http://testafricom/auth}
   realm: ${KEYCLOAK_ADMIN_REALM:AfricomProd}
+  client-role: ${KEYCLOAK_CLIENT_ROLE:ROLE_CLIENT}
 
