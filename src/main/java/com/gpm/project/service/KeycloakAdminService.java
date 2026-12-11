@@ -5,12 +5,14 @@ import com.gpm.project.service.dto.ContactDTO;
 import java.security.SecureRandom;
 import java.util.HashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.core.env.Environment;
 import org.springframework.http.HttpEntity;
 import org.springframework.http.HttpHeaders;
+import org.springframework.http.HttpMethod;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.stereotype.Service;
@@ -299,6 +301,62 @@ public class KeycloakAdminService {
         log.info("Mot de passe réinitialisé pour l'utilisateur Keycloak {}", username);
 
         return newPassword;
+    }
+
+    /**
+     * Récupère l'état réel de tous les comptes du realm, indexé par username (en minuscules).
+     * Valeurs : "ACTIF", "EN_COURS" (mot de passe temporaire non changé), "DESACTIVE".
+     * Un username absent de la map = aucun compte Keycloak.
+     */
+    @SuppressWarnings("unchecked")
+    public Map<String, String> fetchAccountStatusByUsername() {
+        String token = getAdminToken();
+        String usersUri = resolveServerUrl() + "/admin/realms/" + resolveRealm() + "/users";
+
+        HttpHeaders headers = new HttpHeaders();
+        headers.setBearerAuth(token);
+        HttpEntity<Void> request = new HttpEntity<>(headers);
+
+        Map<String, String> result = new HashMap<>();
+        final int pageSize = 500;
+        int first = 0;
+
+        while (true) {
+            String pageUri = usersUri + "?first=" + first + "&max=" + pageSize + "&briefRepresentation=false";
+            ResponseEntity<List> response = restTemplate.exchange(pageUri, HttpMethod.GET, request, List.class);
+            List<Map<String, Object>> page = (List<Map<String, Object>>) response.getBody();
+
+            if (page == null || page.isEmpty()) {
+                break;
+            }
+
+            for (Map<String, Object> user : page) {
+                String username = (String) user.get("username");
+                if (username == null) {
+                    continue;
+                }
+                boolean enabled = Boolean.TRUE.equals(user.get("enabled"));
+                List<String> requiredActions = (List<String>) user.get("requiredActions");
+
+                String status;
+                if (!enabled) {
+                    status = "DESACTIVE";
+                } else if (requiredActions != null && requiredActions.contains("UPDATE_PASSWORD")) {
+                    status = "EN_COURS";
+                } else {
+                    status = "ACTIF";
+                }
+                result.put(username.trim().toLowerCase(Locale.ROOT), status);
+            }
+
+            if (page.size() < pageSize) {
+                break;
+            }
+            first += pageSize;
+        }
+
+        log.debug("{} comptes Keycloak récupérés", result.size());
+        return result;
     }
 
     /**

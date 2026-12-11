@@ -1,13 +1,35 @@
 package com.gpm.project.service;
 
+import com.gpm.project.domain.Agence;
 import com.gpm.project.domain.ContactSociete;
+import com.gpm.project.domain.RoleContactSociete;
+import com.gpm.project.domain.UserAuthSociete;
+import com.gpm.project.repository.AgenceRepository;
 import com.gpm.project.repository.ContactSocieteRepository;
+import com.gpm.project.repository.RoleContactSocieteRepository;
+import com.gpm.project.repository.UserAuthSocieteRepository;
 import com.gpm.project.service.dto.ContactSocieteDTO;
 import com.gpm.project.service.dto.UserAuthSocieteDTO;
 import com.gpm.project.service.mapper.ContactSocieteMapper;
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
 import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.stream.Collectors;
+import org.apache.poi.ss.usermodel.BorderStyle;
+import org.apache.poi.ss.usermodel.Cell;
+import org.apache.poi.ss.usermodel.CellStyle;
+import org.apache.poi.ss.usermodel.FillPatternType;
+import org.apache.poi.ss.usermodel.Font;
+import org.apache.poi.ss.usermodel.IndexedColors;
+import org.apache.poi.ss.usermodel.Row;
+import org.apache.poi.ss.usermodel.Sheet;
+import org.apache.poi.ss.usermodel.Workbook;
+import org.apache.poi.ss.util.CellRangeAddress;
+import org.apache.poi.xssf.usermodel.XSSFWorkbook;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.data.domain.Page;
@@ -30,14 +52,30 @@ public class ContactSocieteService {
 
     private final UserAuthSocieteService userAuthSocieteService;
 
+    private final UserAuthSocieteRepository userAuthSocieteRepository;
+
+    private final RoleContactSocieteRepository roleContactSocieteRepository;
+
+    private final AgenceRepository agenceRepository;
+
+    private final KeycloakAdminService keycloakAdminService;
+
     public ContactSocieteService(
         ContactSocieteRepository contactSocieteRepository,
         ContactSocieteMapper contactSocieteMapper,
-        UserAuthSocieteService userAuthSocieteService
+        UserAuthSocieteService userAuthSocieteService,
+        UserAuthSocieteRepository userAuthSocieteRepository,
+        RoleContactSocieteRepository roleContactSocieteRepository,
+        AgenceRepository agenceRepository,
+        KeycloakAdminService keycloakAdminService
     ) {
         this.contactSocieteRepository = contactSocieteRepository;
         this.contactSocieteMapper = contactSocieteMapper;
         this.userAuthSocieteService = userAuthSocieteService;
+        this.userAuthSocieteRepository = userAuthSocieteRepository;
+        this.roleContactSocieteRepository = roleContactSocieteRepository;
+        this.agenceRepository = agenceRepository;
+        this.keycloakAdminService = keycloakAdminService;
     }
 
     public List<ContactSocieteDTO> findAllBySocieteId(Long societeId) {
@@ -153,6 +191,160 @@ public class ContactSocieteService {
             .stream()
             .map(contactSocieteMapper::toDto)
             .collect(Collectors.toList());
+    }
+
+    /**
+     * Export Excel des contacts d'une société (respecte la recherche et les filtres rôle/agence).
+     */
+    @Transactional(readOnly = true)
+    public byte[] exportToExcel(Long societeId, String term, List<Long> roleIds, List<Long> agenceIds) throws IOException {
+        log.debug("Request to export ContactSocietes to Excel : societeId={}, term={}, roleIds={}, agenceIds={}", societeId, term, roleIds, agenceIds);
+
+        List<ContactSocieteDTO> contacts = searchAdvanced(societeId, term, roleIds, agenceIds);
+        List<Long> contactIds = contacts.stream().map(ContactSocieteDTO::getId).collect(Collectors.toList());
+
+        // ── Libellés des agences ──
+        List<Long> contactAgenceIds = contacts
+            .stream()
+            .map(ContactSocieteDTO::getAgenceId)
+            .filter(Objects::nonNull)
+            .distinct()
+            .collect(Collectors.toList());
+        Map<Long, String> agenceLabels = agenceRepository
+            .findAllById(contactAgenceIds)
+            .stream()
+            .collect(Collectors.toMap(Agence::getId, a -> a.getDesignation() != null ? a.getDesignation() : "", (a, b) -> a));
+
+        // ── Libellés des rôles par contact ──
+        Map<Long, String> roleLabels = roleContactSocieteRepository
+            .findAll()
+            .stream()
+            .collect(Collectors.toMap(RoleContactSociete::getId, r -> r.getLabel() != null ? r.getLabel() : "", (a, b) -> a));
+
+        Map<Long, String> rolesByContact = contactIds.isEmpty()
+            ? Map.of()
+            : userAuthSocieteRepository
+            .findAllByContactSocieteIdInAndSocieteId(contactIds, societeId)
+            .stream()
+            .collect(
+                Collectors.groupingBy(
+                    UserAuthSociete::getContactSocieteId,
+                    Collectors.mapping(u -> roleLabels.getOrDefault(u.getRoleContactSocieteId(), ""), Collectors.joining(", "))
+                )
+            );
+
+        // ── Statut réel des comptes (source : Keycloak) ──
+        Map<String, String> keycloakStatuses = fetchKeycloakStatusesSafely();
+
+        String[] headers = { "Matricule", "Nom & Prénom", "Email", "Téléphone", "CIN", "Agence", "Rôles", "Statut compte" };
+
+        try (Workbook workbook = new XSSFWorkbook(); ByteArrayOutputStream out = new ByteArrayOutputStream()) {
+            Sheet sheet = workbook.createSheet("Contacts");
+
+            // ── Style en-tête ──
+            Font headerFont = workbook.createFont();
+            headerFont.setBold(true);
+            headerFont.setColor(IndexedColors.WHITE.getIndex());
+
+            CellStyle headerStyle = workbook.createCellStyle();
+            headerStyle.setFont(headerFont);
+            headerStyle.setFillForegroundColor(IndexedColors.ROYAL_BLUE.getIndex());
+            headerStyle.setFillPattern(FillPatternType.SOLID_FOREGROUND);
+            applyBorders(headerStyle);
+
+            CellStyle bodyStyle = workbook.createCellStyle();
+            applyBorders(bodyStyle);
+
+            Row headerRow = sheet.createRow(0);
+            for (int i = 0; i < headers.length; i++) {
+                Cell cell = headerRow.createCell(i);
+                cell.setCellValue(headers[i]);
+                cell.setCellStyle(headerStyle);
+            }
+
+            // ── Lignes ──
+            int rowIdx = 1;
+            for (ContactSocieteDTO c : contacts) {
+                Row row = sheet.createRow(rowIdx++);
+                String[] values = {
+                    nvl(c.getMatricule()),
+                    nvl(c.getNomPrenom()),
+                    nvl(c.getEmail()),
+                    nvl(c.getNumTel()),
+                    nvl(c.getCin()),
+                    c.getAgenceId() != null ? agenceLabels.getOrDefault(c.getAgenceId(), "") : "",
+                    rolesByContact.getOrDefault(c.getId(), ""),
+                    statutCompteLabel(resolveAccountStatus(c, keycloakStatuses)),
+                };
+                for (int i = 0; i < values.length; i++) {
+                    Cell cell = row.createCell(i);
+                    cell.setCellValue(values[i]);
+                    cell.setCellStyle(bodyStyle);
+                }
+            }
+
+            // ── Mise en forme ──
+            sheet.createFreezePane(0, 1);
+            sheet.setAutoFilter(new CellRangeAddress(0, Math.max(rowIdx - 1, 0), 0, headers.length - 1));
+            for (int i = 0; i < headers.length; i++) {
+                sheet.autoSizeColumn(i);
+                sheet.setColumnWidth(i, Math.min(sheet.getColumnWidth(i) + 512, 15000));
+            }
+
+            workbook.write(out);
+            return out.toByteArray();
+        }
+    }
+
+    private void applyBorders(CellStyle style) {
+        style.setBorderTop(BorderStyle.THIN);
+        style.setBorderBottom(BorderStyle.THIN);
+        style.setBorderLeft(BorderStyle.THIN);
+        style.setBorderRight(BorderStyle.THIN);
+    }
+
+    private String nvl(String value) {
+        return value != null ? value : "";
+    }
+
+    /**
+     * Récupère les statuts depuis Keycloak ; retourne null si Keycloak est injoignable
+     * (on retombera alors sur la valeur stockée en base).
+     */
+    private Map<String, String> fetchKeycloakStatusesSafely() {
+        try {
+            return keycloakAdminService.fetchAccountStatusByUsername();
+        } catch (Exception e) {
+            log.warn("Keycloak injoignable, statut des comptes lu depuis la base : {}", e.getMessage());
+            return null;
+        }
+    }
+
+    private String resolveAccountStatus(ContactSocieteDTO contact, Map<String, String> keycloakStatuses) {
+        if (keycloakStatuses == null) {
+            return contact.getStatusCompteKeycloak(); // fallback base
+        }
+        String matricule = contact.getMatricule();
+        if (matricule == null || matricule.isBlank()) {
+            return null;
+        }
+        return keycloakStatuses.get(matricule.trim().toLowerCase(Locale.ROOT));
+    }
+
+    private String statutCompteLabel(String status) {
+        if (status == null) {
+            return "Aucun compte";
+        }
+        switch (status) {
+            case "ACTIF":
+                return "Actif";
+            case "EN_COURS":
+                return "En cours";
+            case "DESACTIVE":
+                return "Désactivé";
+            default:
+                return status;
+        }
     }
 
     /**
