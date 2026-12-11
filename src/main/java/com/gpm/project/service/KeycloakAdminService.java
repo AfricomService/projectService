@@ -2,6 +2,7 @@ package com.gpm.project.service;
 
 import com.gpm.project.config.KeycloakAdminProperties;
 import com.gpm.project.service.dto.ContactDTO;
+import java.net.URI;
 import java.security.SecureRandom;
 import java.util.HashMap;
 import java.util.List;
@@ -12,6 +13,7 @@ import org.slf4j.LoggerFactory;
 import org.springframework.core.env.Environment;
 import org.springframework.http.HttpEntity;
 import org.springframework.http.HttpHeaders;
+import org.springframework.http.HttpMethod;
 import org.springframework.http.HttpMethod;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
@@ -169,7 +171,15 @@ public class KeycloakAdminService {
         if (contact.getIdentifiantUnique() == null || contact.getIdentifiantUnique().isBlank()) {
             throw new IllegalStateException("Le contact n'a pas encore d'identifiant unique");
         }
-        return createKeycloakUser(contact.getIdentifiantUnique(), contact.getNomPrenom(), contact.getEmail());
+        return createKeycloakUser(contact.getIdentifiantUnique(), contact.getNomPrenom(), contact.getEmail(), resolveClientRole());
+    }
+
+    /**
+     * Nom du realm role affecté aux contacts client (propriété keycloak-admin.client-role, défaut ROLE_CLIENT).
+     */
+    private String resolveClientRole() {
+        String configured = trimToNull(env != null ? env.getProperty("keycloak-admin.client-role") : null);
+        return configured != null ? configured : "ROLE_CLIENT";
     }
 
     /**
@@ -180,13 +190,13 @@ public class KeycloakAdminService {
         if (contactSociete.getMatricule() == null || contactSociete.getMatricule().isBlank()) {
             throw new IllegalStateException("Le contact société n'a pas encore de matricule");
         }
-        return createKeycloakUser(contactSociete.getMatricule(), contactSociete.getNomPrenom(), contactSociete.getEmail());
+        return createKeycloakUser(contactSociete.getMatricule(), contactSociete.getNomPrenom(), contactSociete.getEmail(), null);
     }
 
     /**
      * Logique commune de création d'un utilisateur Keycloak.
      */
-    private String createKeycloakUser(String username, String nomPrenom, String email) {
+    private String createKeycloakUser(String username, String nomPrenom, String email, String realmRoleToAssign) {
         String token = getAdminToken();
         String usersUri = resolveServerUrl() + "/admin/realms/" + resolveRealm() + "/users";
 
@@ -216,12 +226,102 @@ public class KeycloakAdminService {
 
         HttpEntity<Map<String, Object>> request = new HttpEntity<>(body, headers);
 
+        ResponseEntity<Void> created;
         try {
-            restTemplate.postForEntity(usersUri, request, Void.class);
+            created = restTemplate.postForEntity(usersUri, request, Void.class);
             log.info("Utilisateur Keycloak créé pour {}", username);
-            return defaultPassword;
         } catch (HttpClientErrorException.Conflict e) {
             throw new IllegalStateException("Un utilisateur Keycloak avec le username '" + username + "' existe déjà");
+        }
+
+        if (realmRoleToAssign != null) {
+            // Keycloak renvoie l'id du nouvel utilisateur dans le header Location (.../users/{id})
+            String userId = extractIdFromLocation(created.getHeaders().getLocation());
+            if (userId == null) {
+                userId = findUserIdByUsername(username, token);
+            }
+
+            try {
+                assignRealmRole(userId, realmRoleToAssign, token);
+                log.info("Rôle {} affecté à l'utilisateur Keycloak {}", realmRoleToAssign, username);
+            } catch (Exception e) {
+                // Compensation : on supprime le compte pour ne pas laisser un utilisateur sans rôle
+                log.error("Échec de l'affectation du rôle {} à {} : {}", realmRoleToAssign, username, e.getMessage());
+                deleteUserQuietly(userId, token);
+                throw new IllegalStateException(
+                    "Le compte n'a pas pu être créé : impossible d'affecter le rôle '" + realmRoleToAssign + "' (" + e.getMessage() + ")"
+                );
+            }
+        }
+
+        return defaultPassword;
+    }
+
+    /**
+     * Affecte un realm role existant à un utilisateur Keycloak.
+     */
+    @SuppressWarnings("unchecked")
+    private void assignRealmRole(String userId, String roleName, String token) {
+        if (userId == null) {
+            throw new IllegalStateException("id de l'utilisateur Keycloak introuvable");
+        }
+        String realmBase = resolveServerUrl() + "/admin/realms/" + resolveRealm();
+
+        HttpHeaders headers = new HttpHeaders();
+        headers.setBearerAuth(token);
+
+        // 1. Lire la représentation du rôle (id + name requis par l'API de mapping)
+        Map<String, Object> role;
+        try {
+            ResponseEntity<Map> roleResponse = restTemplate.exchange(
+                realmBase + "/roles/" + roleName,
+                HttpMethod.GET,
+                new HttpEntity<>(headers),
+                Map.class
+            );
+            role = roleResponse.getBody();
+        } catch (HttpClientErrorException.NotFound e) {
+            throw new IllegalStateException("le rôle '" + roleName + "' n'existe pas dans le realm " + resolveRealm());
+        }
+        if (role == null) {
+            throw new IllegalStateException("réponse vide pour le rôle '" + roleName + "'");
+        }
+
+        // 2. Affecter le rôle à l'utilisateur
+        Map<String, Object> roleRef = new HashMap<>();
+        roleRef.put("id", role.get("id"));
+        roleRef.put("name", role.get("name"));
+
+        headers.setContentType(MediaType.APPLICATION_JSON);
+        HttpEntity<List<Map<String, Object>>> mappingRequest = new HttpEntity<>(List.of(roleRef), headers);
+        restTemplate.postForEntity(realmBase + "/users/" + userId + "/role-mappings/realm", mappingRequest, Void.class);
+    }
+
+    private String extractIdFromLocation(URI location) {
+        if (location == null) {
+            return null;
+        }
+        String path = location.getPath();
+        int idx = path.lastIndexOf('/');
+        return idx >= 0 && idx < path.length() - 1 ? path.substring(idx + 1) : null;
+    }
+
+    private void deleteUserQuietly(String userId, String token) {
+        if (userId == null) {
+            return;
+        }
+        try {
+            HttpHeaders headers = new HttpHeaders();
+            headers.setBearerAuth(token);
+            restTemplate.exchange(
+                resolveServerUrl() + "/admin/realms/" + resolveRealm() + "/users/" + userId,
+                HttpMethod.DELETE,
+                new HttpEntity<>(headers),
+                Void.class
+            );
+            log.info("Utilisateur Keycloak {} supprimé (rollback)", userId);
+        } catch (Exception ex) {
+            log.warn("Rollback impossible pour l'utilisateur Keycloak {} : {}", userId, ex.getMessage());
         }
     }
 
