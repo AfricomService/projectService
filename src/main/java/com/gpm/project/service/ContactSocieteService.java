@@ -131,6 +131,31 @@ public class ContactSocieteService {
     }
 
     /**
+     * Recherche avancée : texte (nom/prénom ou matricule) + rôles + agences.
+     */
+    @Transactional(readOnly = true)
+    public List<ContactSocieteDTO> searchAdvanced(Long societeId, String term, List<Long> roleIds, List<Long> agenceIds) {
+        log.debug("Request to advanced search ContactSocietes : societeId={}, term={}, roleIds={}, agenceIds={}", societeId, term, roleIds, agenceIds);
+
+        String normalizedTerm = term == null ? "" : term.trim();
+        boolean filterRole = roleIds != null && !roleIds.isEmpty();
+        boolean filterAgence = agenceIds != null && !agenceIds.isEmpty();
+
+        return contactSocieteRepository
+            .searchAdvanced(
+                societeId,
+                normalizedTerm,
+                filterRole,
+                filterRole ? roleIds : List.of(-1L),
+                filterAgence,
+                filterAgence ? agenceIds : List.of(-1L)
+            )
+            .stream()
+            .map(contactSocieteMapper::toDto)
+            .collect(Collectors.toList());
+    }
+
+    /**
      * Get all ContactSocietes having a given role (via UserAuthSociete), ex: "MANAGER".
      *
      * @param roleCode the code of the role to filter by.

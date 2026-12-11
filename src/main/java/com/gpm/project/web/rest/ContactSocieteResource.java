@@ -224,6 +224,22 @@ public class ContactSocieteResource {
     }
 
     /**
+     * {@code GET  /contact-societes/search-advanced} : recherche par texte, rôles et agences.
+     * Ex : ?societeId=2951&term=ksa&roleIds=1&roleIds=3&agenceIds=12
+     */
+    @GetMapping("/contact-societes/search-advanced")
+    public ResponseEntity<List<ContactSocieteDTO>> searchAdvancedContactSocietes(
+        @RequestParam Long societeId,
+        @RequestParam(required = false) String term,
+        @RequestParam(required = false) List<Long> roleIds,
+        @RequestParam(required = false) List<Long> agenceIds
+    ) {
+        log.debug("REST request to advanced search ContactSocietes : societeId={}, term={}, roleIds={}, agenceIds={}", societeId, term, roleIds, agenceIds);
+        List<ContactSocieteDTO> result = contactSocieteService.searchAdvanced(societeId, term, roleIds, agenceIds);
+        return ResponseEntity.ok().body(result);
+    }
+
+    /**
      * {@code POST  /contact-societes/:id/create-keycloak-user} : crée un utilisateur Keycloak pour ce contact société.
      */
     @PostMapping("/contact-societes/{id}/create-keycloak-user")
