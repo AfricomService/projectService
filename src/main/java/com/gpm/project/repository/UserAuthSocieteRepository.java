@@ -22,4 +22,6 @@ public interface UserAuthSocieteRepository extends JpaRepository<UserAuthSociete
     List<UserAuthSociete> findByRoleContactSocieteId(Long roleContactSocieteId);
 
     List<UserAuthSociete> findAllByRoleContactSocieteIdAndSocieteId(Long roleContactSocieteId, Long societeId);
+
+    List<UserAuthSociete> findAllByContactSocieteIdInAndSocieteId(List<Long> contactSocieteIds, Long societeId);
 }

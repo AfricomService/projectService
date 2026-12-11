@@ -34,4 +34,26 @@ public interface ContactSocieteRepository extends JpaRepository<ContactSociete, 
         @Param("nomPrenom") String nomPrenom,
         @Param("matricule") String matricule
     );
+
+    @Query(
+        "select c from ContactSociete c where c.societeId = :societeId " +
+            "and (:term = '' " +
+            "     or lower(c.nomPrenom) like lower(concat('%', :term, '%')) " +
+            "     or lower(c.matricule) like lower(concat('%', :term, '%'))) " +
+            "and (:filterAgence = false or c.agenceId in :agenceIds) " +
+            "and (:filterRole = false or exists (" +
+            "     select u.id from UserAuthSociete u " +
+            "     where u.contactSocieteId = c.id " +
+            "       and u.societeId = c.societeId " +
+            "       and u.roleContactSocieteId in :roleIds)) " +
+            "order by c.id desc"
+    )
+    List<ContactSociete> searchAdvanced(
+        @Param("societeId") Long societeId,
+        @Param("term") String term,
+        @Param("filterRole") boolean filterRole,
+        @Param("roleIds") List<Long> roleIds,
+        @Param("filterAgence") boolean filterAgence,
+        @Param("agenceIds") List<Long> agenceIds
+    );
 }

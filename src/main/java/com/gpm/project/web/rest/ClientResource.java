@@ -190,8 +190,7 @@ public class ClientResource {
     @GetMapping("/clients-code/{id}")
     public String getClientCode(@PathVariable Long id) {
         log.debug("REST request to get Client : {}", id);
-        Optional<ClientDTO> clientDTO = clientService.findOne(id);
-        return clientDTO.get().getIdentifiantUnique();
+        return clientService.findOne(id).map(ClientDTO::getIdentifiantUnique).orElse(null);
     }
 
     /**

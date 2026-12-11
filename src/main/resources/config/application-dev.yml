@@ -141,6 +141,7 @@ keycloak-admin:
   realm: Africom
   client-id: gpm_app
   client-secret: V30PnVzVOvilnETsAQp4lh1nvViCLPJs
+  client-role: ROLE_CLIENT
 
 application:
   dir-piece-jointe: D:\CODE\GPM\piecesJointes

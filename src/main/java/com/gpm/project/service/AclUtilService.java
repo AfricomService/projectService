@@ -7,6 +7,8 @@ import com.gpm.project.domain.Societe;
 import com.gpm.project.domain.enumeration.AclPermission;
 import com.gpm.project.repository.AclEntryRepository;
 import com.gpm.project.repository.AclSidRepository;
+import com.gpm.project.repository.ClientRepository;
+import com.gpm.project.repository.ContactRepository;
 import com.gpm.project.repository.ContactSocieteRepository;
 import com.gpm.project.repository.SocieteRepository;
 import com.gpm.project.security.AuthoritiesConstants;
@@ -33,11 +35,14 @@ public class AclUtilService {
     public static final String SID_USER = "USER";
     public static final String SID_ROLE = "ROLE";
     public static final String SID_SOCIETE = "SOCIETE";
+    public static final String SID_CLIENT = "CLIENT";
 
     private final AclEntryRepository aclEntryRepository;
     private final AclSidRepository aclSidRepository;
     private final ContactSocieteRepository contactSocieteRepository;
     private final SocieteRepository societeRepository;
+    private final ContactRepository contactRepository;
+    private final ClientRepository clientRepository;
 
     public AclUtilService(
         AclEntryRepository aclEntryRepository,
@@ -45,10 +50,24 @@ public class AclUtilService {
         ContactSocieteRepository contactSocieteRepository,
         SocieteRepository societeRepository
     ) {
+        this(aclEntryRepository, aclSidRepository, contactSocieteRepository, societeRepository, null, null);
+    }
+
+    @Autowired
+    public AclUtilService(
+        AclEntryRepository aclEntryRepository,
+        AclSidRepository aclSidRepository,
+        ContactSocieteRepository contactSocieteRepository,
+        SocieteRepository societeRepository,
+        ContactRepository contactRepository,
+        ClientRepository clientRepository
+    ) {
         this.aclEntryRepository = aclEntryRepository;
         this.aclSidRepository = aclSidRepository;
         this.contactSocieteRepository = contactSocieteRepository;
         this.societeRepository = societeRepository;
+        this.contactRepository = contactRepository;
+        this.clientRepository = clientRepository;
     }
 
     // ---------------------------------------------------------------------
@@ -93,6 +112,11 @@ public class AclUtilService {
             aclSidRepository.findBySidTypeAndSidValueIn(SID_SOCIETE, societeCodes).forEach(sid -> sidsById.put(sid.getId(), sid));
         }
 
+        Set<String> clientCodes = resolveClientCodesForLogin(rawLogin);
+        if (!clientCodes.isEmpty()) {
+            aclSidRepository.findBySidTypeAndSidValueIn(SID_CLIENT, clientCodes).forEach(sid -> sidsById.put(sid.getId(), sid));
+        }
+
         return new ArrayList<>(sidsById.values());
     }
 
@@ -119,12 +143,22 @@ public class AclUtilService {
 
         List<String> warnings = new ArrayList<>();
         List<String> societeCodes = resolveSocieteCodesForLogin(rawLogin).stream().sorted().collect(Collectors.toList());
+        List<String> clientCodes = resolveClientCodesForLogin(rawLogin).stream().sorted().collect(Collectors.toList());
         dto.setSocieteSids(societeCodes);
+        dto.setClientSids(clientCodes);
 
         Set<String> existingSocieteSidsInDb = societeCodes.isEmpty()
             ? Collections.emptySet()
             : aclSidRepository
                 .findBySidTypeAndSidValueIn(SID_SOCIETE, societeCodes)
+                .stream()
+                .map(AclSid::getSidValue)
+                .collect(Collectors.toSet());
+
+        Set<String> existingClientSidsInDb = clientCodes.isEmpty()
+            ? Collections.emptySet()
+            : aclSidRepository
+                .findBySidTypeAndSidValueIn(SID_CLIENT, clientCodes)
                 .stream()
                 .map(AclSid::getSidValue)
                 .collect(Collectors.toSet());
@@ -138,15 +172,49 @@ public class AclUtilService {
                 warnings.add("SID société '" + key + "' absent de acl_sid (aucune affaire associée).");
             }
         }
-        if (societeCodes.isEmpty()) {
-            warnings.add("Aucun ContactSociete rattaché au matricule '" + rawLogin + "'.");
+        for (String code : clientCodes) {
+            String key = SID_CLIENT + ":" + code;
+            effectiveSids.add(key);
+            if (!existingClientSidsInDb.contains(code)) {
+                warnings.add("SID client '" + key + "' absent de acl_sid.");
+            }
+        }
+        if (societeCodes.isEmpty() && clientCodes.isEmpty()) {
+            warnings.add("Aucun ContactSociete ni Contact client rattaché au login '" + rawLogin + "'.");
         }
 
         dto.setEffectiveSids(effectiveSids);
         dto.setWarnings(warnings);
         dto.setStatus(warnings.isEmpty() ? "OK" : "WARNING");
-        dto.setMessage(warnings.isEmpty() ? "SID personnel et sociétés résolus." : "SID personnel résolu avec avertissements.");
+        dto.setMessage(warnings.isEmpty() ? "SIDs résolus." : "SIDs résolus avec avertissements.");
         return dto;
+    }
+
+    @Transactional(readOnly = true)
+    public Set<String> resolveClientCodesForLogin(String login) {
+        if (login == null || login.isBlank()) {
+            return Collections.emptySet();
+        }
+        Set<String> codes = new LinkedHashSet<>();
+        if (contactRepository != null) {
+            contactRepository
+                .findClientIdentifiantsByContactLogin(login)
+                .stream()
+                .filter(Objects::nonNull)
+                .map(code -> code.trim().toLowerCase(Locale.ROOT))
+                .filter(code -> !code.isEmpty())
+                .forEach(codes::add);
+        }
+        if (clientRepository != null) {
+            clientRepository
+                .findIdentifiantsByLogin(login)
+                .stream()
+                .filter(Objects::nonNull)
+                .map(code -> code.trim().toLowerCase(Locale.ROOT))
+                .filter(code -> !code.isEmpty())
+                .forEach(codes::add);
+        }
+        return codes;
     }
 
     private Set<String> resolveSocieteCodesForLogin(String login) {
@@ -177,7 +245,7 @@ public class AclUtilService {
         if (trimmed.isEmpty()) {
             return null;
         }
-        if (SID_USER.equals(sidType) || SID_SOCIETE.equals(sidType)) {
+        if (SID_USER.equals(sidType) || SID_SOCIETE.equals(sidType) || SID_CLIENT.equals(sidType)) {
             return trimmed.toLowerCase(Locale.ROOT);
         }
         return trimmed;
@@ -219,14 +287,30 @@ public class AclUtilService {
         return grantPermission(objectType, objectId, SID_SOCIETE, societeCode, permission);
     }
 
+    public AclEntry grantToClient(String objectType, Long objectId, String clientCode, AclPermission permission) {
+        return grantPermission(objectType, objectId, SID_CLIENT, clientCode, permission);
+    }
+
     /**
      * Synchronizes society-level READ permissions on an object with the active company codes
      * (e.g. principal society + intermediate societies). Stale SOCIETE SIDs are removed.
      */
     public void syncSocieteReadPermissions(String objectType, Long objectId, Collection<String> activeSocieteCodes) {
-        Set<String> normalizedCodes = activeSocieteCodes == null
+        syncReadPermissionsForSidType(objectType, objectId, SID_SOCIETE, activeSocieteCodes);
+    }
+
+    /**
+     * Synchronizes client-level READ permissions on an object with the active client codes
+     * (e.g. demandeur + finale). Stale CLIENT SIDs are removed.
+     */
+    public void syncClientReadPermissions(String objectType, Long objectId, Collection<String> activeClientCodes) {
+        syncReadPermissionsForSidType(objectType, objectId, SID_CLIENT, activeClientCodes);
+    }
+
+    private void syncReadPermissionsForSidType(String objectType, Long objectId, String sidType, Collection<String> activeCodes) {
+        Set<String> normalizedCodes = activeCodes == null
             ? Collections.emptySet()
-            : activeSocieteCodes
+            : activeCodes
                 .stream()
                 .filter(Objects::nonNull)
                 .map(code -> code.trim().toLowerCase(Locale.ROOT))
@@ -242,7 +326,7 @@ public class AclUtilService {
         Set<String> alreadyReadableCodes = new HashSet<>();
         for (AclEntry entry : existingEntries) {
             AclSid sid = sidsById.get(entry.getSidId());
-            if (sid == null || !SID_SOCIETE.equals(sid.getSidType())) {
+            if (sid == null || !sidType.equals(sid.getSidType())) {
                 continue;
             }
             String code = sid.getSidValue();
@@ -255,7 +339,7 @@ public class AclUtilService {
 
         for (String code : normalizedCodes) {
             if (!alreadyReadableCodes.contains(code)) {
-                grantToSociete(objectType, objectId, code, AclPermission.READ);
+                grantPermission(objectType, objectId, sidType, code, AclPermission.READ);
             }
         }
     }
@@ -343,6 +427,10 @@ public class AclUtilService {
             Set<String> societeCodes = resolveSocieteCodesForLogin(normalizedLogin);
             if (!societeCodes.isEmpty()) {
                 aclSidRepository.findBySidTypeAndSidValueIn(SID_SOCIETE, societeCodes).stream().map(AclSid::getId).forEach(sidIds::add);
+            }
+            Set<String> clientCodes = resolveClientCodesForLogin(normalizedLogin);
+            if (!clientCodes.isEmpty()) {
+                aclSidRepository.findBySidTypeAndSidValueIn(SID_CLIENT, clientCodes).stream().map(AclSid::getId).forEach(sidIds::add);
             }
         }
         if (roles != null) {
