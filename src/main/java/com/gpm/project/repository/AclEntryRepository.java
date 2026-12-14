@@ -1,6 +1,7 @@
 package com.gpm.project.repository;
 
 import com.gpm.project.domain.AclEntry;
+import java.util.Collection;
 import java.util.List;
 import java.util.Optional;
 import org.springframework.data.jpa.repository.*;
@@ -17,6 +18,8 @@ public interface AclEntryRepository extends JpaRepository<AclEntry, Long> {
     List<AclEntry> findByObjectTypeAndObjectId(String objectType, Long objectId);
 
     List<AclEntry> findByObjectTypeAndSidIdIn(String objectType, List<Long> sidIds);
+
+    List<AclEntry> findByObjectTypeAndObjectIdInAndSidIdIn(String objectType, Collection<Long> objectIds, Collection<Long> sidIds);
 
     void deleteByObjectTypeAndObjectId(String objectType, Long objectId);
 }

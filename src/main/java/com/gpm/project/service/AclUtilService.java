@@ -456,6 +456,47 @@ public class AclUtilService {
         return hasPermission(objectType, objectId, AclPermission.WRITE);
     }
 
+    /**
+     * Batch-resolves [canRead, canWrite] flags for the given object IDs in at most two queries.
+     */
+    @Transactional(readOnly = true)
+    public Map<Long, boolean[]> resolvePermissionsBatch(String objectType, Collection<Long> objectIds) {
+        if (objectIds == null || objectIds.isEmpty()) {
+            return Collections.emptyMap();
+        }
+        Map<Long, boolean[]> result = new LinkedHashMap<>();
+        boolean isAdmin = SecurityUtils.hasCurrentUserThisAuthority(AuthoritiesConstants.ADMIN);
+        for (Long id : objectIds) {
+            if (id != null) {
+                result.put(id, new boolean[] { isAdmin, isAdmin });
+            }
+        }
+        if (isAdmin || result.isEmpty()) {
+            return result;
+        }
+
+        List<Long> sidIds = getCurrentUserSids().stream().map(AclSid::getId).collect(Collectors.toList());
+        if (sidIds.isEmpty()) {
+            return result;
+        }
+
+        for (AclEntry entry : aclEntryRepository.findByObjectTypeAndObjectIdInAndSidIdIn(objectType, result.keySet(), sidIds)) {
+            boolean[] flags = result.get(entry.getObjectId());
+            if (flags == null) {
+                continue;
+            }
+            boolean write = Boolean.TRUE.equals(entry.getCanWrite());
+            boolean read = Boolean.TRUE.equals(entry.getCanRead()) || write;
+            if (read) {
+                flags[0] = true;
+            }
+            if (write) {
+                flags[1] = true;
+            }
+        }
+        return result;
+    }
+
     // ---------------------------------------------------------------------
     // READ / LIST
     // ---------------------------------------------------------------------
