@@ -22,6 +22,7 @@ import org.springframework.util.LinkedMultiValueMap;
 import org.springframework.util.MultiValueMap;
 import org.springframework.web.client.HttpClientErrorException;
 import org.springframework.web.client.RestTemplate;
+import org.springframework.web.util.UriComponentsBuilder;
 
 @Service
 public class KeycloakAdminService {
@@ -171,15 +172,16 @@ public class KeycloakAdminService {
         if (contact.getIdentifiantUnique() == null || contact.getIdentifiantUnique().isBlank()) {
             throw new IllegalStateException("Le contact n'a pas encore d'identifiant unique");
         }
-        return createKeycloakUser(contact.getIdentifiantUnique(), contact.getNomPrenom(), contact.getEmail(), resolveClientRole());
+        return createKeycloakUser(contact.getIdentifiantUnique(), contact.getNomPrenom(), contact.getEmail(), resolveClientGroup());
     }
 
     /**
-     * Nom du realm role affecté aux contacts client (propriété keycloak-admin.client-role, défaut ROLE_CLIENT).
+     * Nom du groupe Keycloak auquel sont rattachés les comptes clients
+     * (propriété keycloak-admin.client-group, défaut GPM_CLIENT).
      */
-    private String resolveClientRole() {
-        String configured = trimToNull(env != null ? env.getProperty("keycloak-admin.client-role") : null);
-        return configured != null ? configured : "ROLE_CLIENT";
+    private String resolveClientGroup() {
+        String configured = trimToNull(env != null ? env.getProperty("keycloak-admin.client-group") : null);
+        return configured != null ? configured : "GPM_CLIENT";
     }
 
     /**
@@ -196,7 +198,7 @@ public class KeycloakAdminService {
     /**
      * Logique commune de création d'un utilisateur Keycloak.
      */
-    private String createKeycloakUser(String username, String nomPrenom, String email, String realmRoleToAssign) {
+    private String createKeycloakUser(String username, String nomPrenom, String email, String groupToAssign) {
         String token = getAdminToken();
         String usersUri = resolveServerUrl() + "/admin/realms/" + resolveRealm() + "/users";
 
@@ -234,7 +236,7 @@ public class KeycloakAdminService {
             throw new IllegalStateException("Un utilisateur Keycloak avec le username '" + username + "' existe déjà");
         }
 
-        if (realmRoleToAssign != null) {
+        if (groupToAssign != null) {
             // Keycloak renvoie l'id du nouvel utilisateur dans le header Location (.../users/{id})
             String userId = extractIdFromLocation(created.getHeaders().getLocation());
             if (userId == null) {
@@ -242,14 +244,14 @@ public class KeycloakAdminService {
             }
 
             try {
-                assignRealmRole(userId, realmRoleToAssign, token);
-                log.info("Rôle {} affecté à l'utilisateur Keycloak {}", realmRoleToAssign, username);
+                addUserToGroup(userId, groupToAssign, token);
+                log.info("Utilisateur Keycloak {} ajouté au groupe {}", username, groupToAssign);
             } catch (Exception e) {
-                // Compensation : on supprime le compte pour ne pas laisser un utilisateur sans rôle
-                log.error("Échec de l'affectation du rôle {} à {} : {}", realmRoleToAssign, username, e.getMessage());
+                // Compensation : on supprime le compte pour ne pas laisser un utilisateur hors groupe
+                log.error("Échec de l'ajout de {} au groupe {} : {}", username, groupToAssign, e.getMessage());
                 deleteUserQuietly(userId, token);
                 throw new IllegalStateException(
-                    "Le compte n'a pas pu être créé : impossible d'affecter le rôle '" + realmRoleToAssign + "' (" + e.getMessage() + ")"
+                    "Le compte n'a pas pu être créé : impossible de l'ajouter au groupe '" + groupToAssign + "' (" + e.getMessage() + ")"
                 );
             }
         }
@@ -258,10 +260,10 @@ public class KeycloakAdminService {
     }
 
     /**
-     * Affecte un realm role existant à un utilisateur Keycloak.
+     * Ajoute un utilisateur Keycloak à un groupe existant (recherché par son nom).
+     * Les rôles du groupe sont hérités automatiquement par l'utilisateur.
      */
-    @SuppressWarnings("unchecked")
-    private void assignRealmRole(String userId, String roleName, String token) {
+    private void addUserToGroup(String userId, String groupName, String token) {
         if (userId == null) {
             throw new IllegalStateException("id de l'utilisateur Keycloak introuvable");
         }
@@ -270,31 +272,46 @@ public class KeycloakAdminService {
         HttpHeaders headers = new HttpHeaders();
         headers.setBearerAuth(token);
 
-        // 1. Lire la représentation du rôle (id + name requis par l'API de mapping)
-        Map<String, Object> role;
-        try {
-            ResponseEntity<Map> roleResponse = restTemplate.exchange(
-                realmBase + "/roles/" + roleName,
-                HttpMethod.GET,
-                new HttpEntity<>(headers),
-                Map.class
-            );
-            role = roleResponse.getBody();
-        } catch (HttpClientErrorException.NotFound e) {
-            throw new IllegalStateException("le rôle '" + roleName + "' n'existe pas dans le realm " + resolveRealm());
-        }
-        if (role == null) {
-            throw new IllegalStateException("réponse vide pour le rôle '" + roleName + "'");
+        // 1. Retrouver l'id du groupe
+        String groupId = findGroupIdByName(groupName, token);
+        if (groupId == null) {
+            throw new IllegalStateException("le groupe '" + groupName + "' n'existe pas dans le realm " + resolveRealm());
         }
 
-        // 2. Affecter le rôle à l'utilisateur
-        Map<String, Object> roleRef = new HashMap<>();
-        roleRef.put("id", role.get("id"));
-        roleRef.put("name", role.get("name"));
+        // 2. Ajouter l'utilisateur au groupe
+        restTemplate.exchange(
+            realmBase + "/users/" + userId + "/groups/" + groupId,
+            HttpMethod.PUT,
+            new HttpEntity<>(headers),
+            Void.class
+        );
+    }
 
-        headers.setContentType(MediaType.APPLICATION_JSON);
-        HttpEntity<List<Map<String, Object>>> mappingRequest = new HttpEntity<>(List.of(roleRef), headers);
-        restTemplate.postForEntity(realmBase + "/users/" + userId + "/role-mappings/realm", mappingRequest, Void.class);
+    /**
+     * Recherche l'id d'un groupe de premier niveau par son nom exact.
+     */
+    @SuppressWarnings("unchecked")
+    private String findGroupIdByName(String groupName, String token) {
+        String searchUri = UriComponentsBuilder
+            .fromUriString(resolveServerUrl() + "/admin/realms/" + resolveRealm() + "/groups")
+            .queryParam("search", groupName)
+            .build()
+            .toUriString();
+
+        HttpHeaders headers = new HttpHeaders();
+        headers.setBearerAuth(token);
+
+        ResponseEntity<List> response = restTemplate.exchange(searchUri, HttpMethod.GET, new HttpEntity<>(headers), List.class);
+        List<Map<String, Object>> groups = (List<Map<String, Object>>) response.getBody();
+        if (groups == null) {
+            return null;
+        }
+        return groups
+            .stream()
+            .filter(g -> groupName.equals(g.get("name")))
+            .map(g -> (String) g.get("id"))
+            .findFirst()
+            .orElse(null);
     }
 
     private String extractIdFromLocation(URI location) {
