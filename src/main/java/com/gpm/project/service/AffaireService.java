@@ -485,7 +485,7 @@ public class AffaireService {
 
         // << ACL : bypass admin
         if (SecurityUtils.hasCurrentUserThisAuthority(AuthoritiesConstants.ADMIN)) {
-            return affaireRepository.findAll(pageable).map(affaireMapper::toDto);
+            return withPermissionsBatch(affaireRepository.findAll(pageable).map(affaireMapper::toDto));
         }
 
         // << ACL : seulement les affaires accessibles (filtrage en base, pagination préservée)
@@ -493,7 +493,7 @@ public class AffaireService {
         if (sidIds.isEmpty()) {
             return Page.empty(pageable);
         }
-        return affaireRepository.findAllAccessible(sidIds, pageable).map(affaireMapper::toDto);
+        return withPermissionsBatch(affaireRepository.findAllAccessible(sidIds, pageable).map(affaireMapper::toDto));
     }
 
     /**
@@ -502,7 +502,24 @@ public class AffaireService {
      * @return the list of entities.
      */
     public Page<AffaireDTO> findAllWithEagerRelationships(Pageable pageable) {
-        return affaireRepository.findAllWithEagerRelationships(pageable).map(affaireMapper::toDto);
+        return withPermissionsBatch(affaireRepository.findAllWithEagerRelationships(pageable).map(affaireMapper::toDto));
+    }
+
+    private Page<AffaireDTO> withPermissionsBatch(Page<AffaireDTO> page) {
+        List<AffaireDTO> content = page.getContent();
+        if (content.isEmpty()) {
+            return page;
+        }
+        List<Long> ids = content.stream().map(AffaireDTO::getId).filter(Objects::nonNull).collect(Collectors.toList());
+        Map<Long, boolean[]> perms = aclUtilService.resolvePermissionsBatch(OBJECT_TYPE, ids);
+        for (AffaireDTO dto : content) {
+            boolean[] flags = perms.get(dto.getId());
+            if (flags != null) {
+                dto.setCanRead(flags[0]);
+                dto.setCanWrite(flags[1]);
+            }
+        }
+        return page;
     }
 
     /**
