@@ -171,6 +171,15 @@ public class ArticleResource {
         return ResponseUtil.wrapOrNotFound(articleDTO);
     }
 
+    /**
+     * {@code GET  /articles/by-ids} : batch load articles by ids.
+     */
+    @GetMapping("/articles/by-ids")
+    public ResponseEntity<List<ArticleDTO>> getArticlesByIds(@RequestParam("ids") List<Long> ids) {
+        log.debug("REST request to get Articles by ids : {}", ids);
+        return ResponseEntity.ok().body(articleService.findAllByIds(ids));
+    }
+
     @GetMapping("/articles-price/{id}")
     public BigDecimal getArticlePrice(@PathVariable Long id) {
         log.debug("REST request to get Article : {}", id);

@@ -187,6 +187,27 @@ public class ContactSocieteResource {
     }
 
     /**
+     * {@code GET  /contact-societes/by-roles-and-societes} : batch load contacts matching any of roleCodes in any of societeIds.
+     */
+    @GetMapping("/contact-societes/by-roles-and-societes")
+    public ResponseEntity<List<ContactSocieteDTO>> getContactSocietesByRolesAndSocietes(
+        @RequestParam("roleCodes") List<String> roleCodes,
+        @RequestParam(value = "societeIds", required = false) List<Long> societeIds
+    ) {
+        log.debug("REST request to get ContactSocietes by roleCodes : {} and societeIds : {}", roleCodes, societeIds);
+        return ResponseEntity.ok().body(contactSocieteService.findAllByRoleCodesAndSocietes(roleCodes, societeIds));
+    }
+
+    /**
+     * {@code GET  /contact-societes/by-ids} : batch load contacts by ids.
+     */
+    @GetMapping("/contact-societes/by-ids")
+    public ResponseEntity<List<ContactSocieteDTO>> getContactSocietesByIds(@RequestParam("ids") List<Long> ids) {
+        log.debug("REST request to get ContactSocietes by ids : {}", ids);
+        return ResponseEntity.ok().body(contactSocieteService.findAllByIds(ids));
+    }
+
+    /**
      * {@code GET  /contact-societes/:id} : get the "id" contactSociete.
      *
      * @param id the id of the contactSocieteDTO to retrieve.
