@@ -8,6 +8,7 @@ import com.gpm.project.service.mapper.RessourceMapper;
 
 import java.util.List;
 import java.util.Optional;
+import java.util.stream.Collectors;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.data.domain.Page;
@@ -122,6 +123,15 @@ public class RessourceService {
     public Optional<RessourceDTO> findOne(Long id) {
         log.debug("Request to get Ressource : {}", id);
         return ressourceRepository.findById(id).map(ressourceMapper::toDto);
+    }
+
+    @Transactional(readOnly = true)
+    public List<RessourceDTO> findAllByIds(List<Long> ids) {
+        log.debug("Request to get Ressources by ids : {}", ids);
+        if (ids == null || ids.isEmpty()) {
+            return List.of();
+        }
+        return ressourceRepository.findAllById(ids).stream().map(ressourceMapper::toDto).collect(Collectors.toList());
     }
 
     /**

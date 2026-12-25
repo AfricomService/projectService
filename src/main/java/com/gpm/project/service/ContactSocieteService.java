@@ -356,23 +356,28 @@ public class ContactSocieteService {
     @Transactional(readOnly = true)
     public List<ContactSocieteDTO> findAllByRoleCode(String roleCode, Long societeId) {
         log.debug("Request to get all ContactSocietes by role code : {} and societeId : {}", roleCode, societeId);
+        return findAllByRoleCodesAndSocietes(List.of(roleCode), societeId != null ? List.of(societeId) : null);
+    }
 
-        List<Long> contactSocieteIds = userAuthSocieteService
-            .findByRoleCode(roleCode)
-            .stream()
-            .map(UserAuthSocieteDTO::getContactSocieteId)
-            .distinct()
-            .collect(Collectors.toList());
-
-        if (contactSocieteIds.isEmpty()) {
+    @Transactional(readOnly = true)
+    public List<ContactSocieteDTO> findAllByRoleCodesAndSocietes(List<String> roleCodes, List<Long> societeIds) {
+        log.debug("Request to get ContactSocietes by roleCodes : {} and societeIds : {}", roleCodes, societeIds);
+        if (roleCodes == null || roleCodes.isEmpty()) {
             return List.of();
         }
+        List<ContactSociete> contacts = (societeIds != null && !societeIds.isEmpty())
+            ? contactSocieteRepository.findAllByRoleCodesAndSocieteIdIn(roleCodes, societeIds)
+            : contactSocieteRepository.findAllByRoleCodes(roleCodes);
+        return contacts.stream().map(contactSocieteMapper::toDto).collect(Collectors.toList());
+    }
 
-        List<ContactSociete> contactSocietes = (societeId != null)
-            ? contactSocieteRepository.findByIdInAndSocieteId(contactSocieteIds, societeId)
-            : contactSocieteRepository.findAllById(contactSocieteIds);
-
-        return contactSocietes.stream().map(contactSocieteMapper::toDto).collect(Collectors.toList());
+    @Transactional(readOnly = true)
+    public List<ContactSocieteDTO> findAllByIds(List<Long> ids) {
+        log.debug("Request to get ContactSocietes by ids : {}", ids);
+        if (ids == null || ids.isEmpty()) {
+            return List.of();
+        }
+        return contactSocieteRepository.findAllById(ids).stream().map(contactSocieteMapper::toDto).collect(Collectors.toList());
     }
 
     public String getMatriculeByContactSocieteId(Long contactSocieteId) {

@@ -187,6 +187,15 @@ public class ClientResource {
         return ResponseUtil.wrapOrNotFound(clientDTO);
     }
 
+    /**
+     * {@code GET  /clients/by-ids} : batch load clients by ids.
+     */
+    @GetMapping("/clients/by-ids")
+    public ResponseEntity<List<ClientDTO>> getClientsByIds(@RequestParam("ids") List<Long> ids) {
+        log.debug("REST request to get Clients by ids : {}", ids);
+        return ResponseEntity.ok().body(clientService.findAllByIds(ids));
+    }
+
     @GetMapping("/clients-code/{id}")
     public String getClientCode(@PathVariable Long id) {
         log.debug("REST request to get Client : {}", id);

@@ -22,6 +22,7 @@ import java.time.ZonedDateTime;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
+import java.util.stream.Collectors;
 import org.apache.poi.ss.usermodel.*;
 import org.apache.poi.xssf.usermodel.XSSFWorkbook;
 import org.slf4j.Logger;
@@ -149,6 +150,15 @@ public class ArticleService {
         Optional<ArticleDTO> result = articleRepository.findById(id).map(articleMapper::toDto);
         //        result.ifPresent(dto -> maskPriceIfNotAllowed(List.of(dto)));
         return result;
+    }
+
+    @Transactional(readOnly = true)
+    public List<ArticleDTO> findAllByIds(List<Long> ids) {
+        log.debug("Request to get Articles by ids : {}", ids);
+        if (ids == null || ids.isEmpty()) {
+            return List.of();
+        }
+        return articleRepository.findAllById(ids).stream().map(articleMapper::toDto).collect(Collectors.toList());
     }
 
     /**

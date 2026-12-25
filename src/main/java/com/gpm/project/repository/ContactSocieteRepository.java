@@ -1,6 +1,7 @@
 package com.gpm.project.repository;
 
 import com.gpm.project.domain.ContactSociete;
+import java.util.Collection;
 import java.util.List;
 import org.springframework.data.jpa.repository.*;
 import org.springframework.data.repository.query.Param;
@@ -56,4 +57,23 @@ public interface ContactSocieteRepository extends JpaRepository<ContactSociete, 
         @Param("filterAgence") boolean filterAgence,
         @Param("agenceIds") List<Long> agenceIds
     );
+
+    @Query(
+        "select distinct c from ContactSociete c " +
+        "join UserAuthSociete u on u.contactSocieteId = c.id and u.societeId = c.societeId " +
+        "join RoleContactSociete r on r.id = u.roleContactSocieteId " +
+        "where r.code in :roleCodes and c.societeId in :societeIds"
+    )
+    List<ContactSociete> findAllByRoleCodesAndSocieteIdIn(
+        @Param("roleCodes") Collection<String> roleCodes,
+        @Param("societeIds") Collection<Long> societeIds
+    );
+
+    @Query(
+        "select distinct c from ContactSociete c " +
+        "join UserAuthSociete u on u.contactSocieteId = c.id and u.societeId = c.societeId " +
+        "join RoleContactSociete r on r.id = u.roleContactSocieteId " +
+        "where r.code in :roleCodes"
+    )
+    List<ContactSociete> findAllByRoleCodes(@Param("roleCodes") Collection<String> roleCodes);
 }

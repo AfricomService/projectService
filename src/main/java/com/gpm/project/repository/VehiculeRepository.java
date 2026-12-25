@@ -1,6 +1,7 @@
 package com.gpm.project.repository;
 
 import com.gpm.project.domain.Vehicule;
+import java.util.Collection;
 import java.util.List;
 import java.util.Optional;
 import org.springframework.data.domain.Page;
@@ -46,4 +47,7 @@ public interface VehiculeRepository extends JpaRepository<Vehicule, Long> {
 
     @Query("select distinct vehicule from Vehicule vehicule left join fetch vehicule.agence agence where agence.societe.id = :societeId")
     List<Vehicule> findAllBySocieteId(@Param("societeId") Long societeId);
+
+    @Query("select distinct vehicule from Vehicule vehicule left join fetch vehicule.agence where vehicule.id in :ids")
+    List<Vehicule> findAllWithToOneRelationshipsByIdIn(@Param("ids") Collection<Long> ids);
 }
