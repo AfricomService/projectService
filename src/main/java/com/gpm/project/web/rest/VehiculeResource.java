@@ -193,6 +193,15 @@ public class VehiculeResource {
     }
 
     /**
+     * {@code GET  /vehicules/by-ids} : batch load vehicules by ids.
+     */
+    @GetMapping("/vehicules/by-ids")
+    public ResponseEntity<List<VehiculeDTO>> getVehiculesByIds(@RequestParam("ids") List<Long> ids) {
+        log.debug("REST request to get Vehicules by ids : {}", ids);
+        return ResponseEntity.ok().body(vehiculeService.findAllByIds(ids));
+    }
+
+    /**
      * {@code DELETE  /vehicules/:id} : delete the "id" vehicule.
      *
      * @param id the id of the vehiculeDTO to delete.

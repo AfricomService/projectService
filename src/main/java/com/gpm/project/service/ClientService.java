@@ -8,7 +8,9 @@ import com.gpm.project.service.dto.ClientDTO;
 import com.gpm.project.service.mapper.ClientMapper;
 import com.gpm.project.web.rest.errors.BadRequestAlertException;
 import java.time.ZonedDateTime;
+import java.util.List;
 import java.util.Optional;
+import java.util.stream.Collectors;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.data.domain.Page;
@@ -107,6 +109,15 @@ public class ClientService {
         //        aclUtilService.addPermission(client, client.getIdentifiantUnique(), BasePermission.WRITE);
 
         return clientMapper.toDto(client);
+    }
+
+    @Transactional(readOnly = true)
+    public List<ClientDTO> findAllByIds(List<Long> ids) {
+        log.debug("Request to get Clients by ids : {}", ids);
+        if (ids == null || ids.isEmpty()) {
+            return List.of();
+        }
+        return clientRepository.findAllByIdIn(ids).stream().map(clientMapper::toDto).collect(Collectors.toList());
     }
 
     /**

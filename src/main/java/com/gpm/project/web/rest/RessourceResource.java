@@ -182,6 +182,15 @@ public class RessourceResource {
     }
 
     /**
+     * {@code GET  /ressources/by-ids} : batch load ressources by ids.
+     */
+    @GetMapping("/ressources/by-ids")
+    public ResponseEntity<List<RessourceDTO>> getRessourcesByIds(@RequestParam("ids") List<Long> ids) {
+        log.debug("REST request to get Ressources by ids : {}", ids);
+        return ResponseEntity.ok().body(ressourceService.findAllByIds(ids));
+    }
+
+    /**
      * {@code DELETE  /ressources/:id} : delete the "id" ressource.
      *
      * @param id the id of the ressourceDTO to delete.

@@ -8,7 +8,9 @@ import com.gpm.project.service.dto.VehiculeDTO;
 import com.gpm.project.service.mapper.VehiculeMapper;
 
 import java.time.ZonedDateTime;
+import java.util.List;
 import java.util.Optional;
+import java.util.stream.Collectors;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.data.domain.Page;
@@ -145,6 +147,15 @@ public class VehiculeService {
     public Optional<VehiculeDTO> findOne(Long id) {
         log.debug("Request to get Vehicule : {}", id);
         return vehiculeRepository.findOneWithEagerRelationships(id).map(vehiculeMapper::toDto);
+    }
+
+    @Transactional(readOnly = true)
+    public List<VehiculeDTO> findAllByIds(List<Long> ids) {
+        log.debug("Request to get Vehicules by ids : {}", ids);
+        if (ids == null || ids.isEmpty()) {
+            return List.of();
+        }
+        return vehiculeRepository.findAllWithToOneRelationshipsByIdIn(ids).stream().map(vehiculeMapper::toDto).collect(Collectors.toList());
     }
 
     /**
